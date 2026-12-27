@@ -58,5 +58,5 @@ jobs:
       - name: Deployment summary
         run: |
           echo "### MarketPlus deployed to Cloudflare Workers" >> $GITHUB_STEP_SUMMARY
-          echo "Worker: \`marketplus\`" >> $GITHUB_STEP_SUMMARY
-          echo "URL: https://marketplus.<account-subdomain>.workers.dev" >> $GITHUB_STEP_SUMMARY
+          echo "Worker: \`app\`" >> $GITHUB_STEP_SUMMARY
+          echo "URL: https://app.marketplus.workers.dev" >> $GITHUB_STEP_SUMMARY
