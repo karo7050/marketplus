@@ -59,7 +59,7 @@ Telegram Bot
 | `SUPABASE_URL` | Project URL از مرحله 3 |
 | `SUPABASE_SERVICE_KEY` | service_role key |
 | `SUPABASE_ANON_KEY` | anon key |
-| `TELEGRAM_BOT_TOKEN` | `9173277870:AAF-xSW81V9kQOTxxA1Fx4DYJcb6xsopWvY` |
+| `TELEGRAM_BOT_TOKEN` | `YOUR_TELEGRAM_BOT_TOKEN` |
 | `TELEGRAM_CHAT_ID` | `@cryptoplusxx` |
 | `COINALYZE_API_KEY` | `5ac34643-1e46-4018-8bee-62ba649f187b` |
 
