@@ -1,8 +1,8 @@
 {
   // MarketPlus — Smart Crypto Market Intelligence
-  // Worker name "marketplus" -> https://marketplus.karorealestate.workers.dev
-  // (the legacy "crypto-scanner" worker has been deleted; marketplus is the
-  // only Worker in the account)
+  // Worker name "marketplus" -> https://marketplus.sajad-mdr91.workers.dev
+  // (deployed on the Sajad.mdr91@gmail.com Cloudflare account; the legacy
+  // karorealestate account/subdomain is retired)
   "name": "marketplus",
   "main": "./.open-next/worker.js",
   "compatibility_date": "2026-11-10",
