@@ -25,7 +25,7 @@ import {
   Search,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
-import { formatPrice, formatPercent } from "@/lib/format";
+import { formatPrice, formatPercent, baseSymbol } from "@/lib/format";
 import type { CoinRow } from "@/types";
 import { useRouter } from "next/navigation";
 
@@ -115,7 +115,10 @@ function GlobalSearch({
     setOpen(false);
     setQuery("");
     onNavigate?.();
-    router.push(`/coin/${symbol}`);
+    // Coins from the universe table carry pair suffixes (LINK/USDT) while
+    // the coin page route is single-segment — normalize to the base symbol
+    // so search navigation never lands on a 404.
+    router.push(`/coin/${encodeURIComponent(baseSymbol(symbol))}`);
   };
 
   return (
