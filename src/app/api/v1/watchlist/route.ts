@@ -35,7 +35,13 @@ export async function POST(request: Request) {
     );
   }
   try {
-    const body = (await request.json()) as Partial<WatchlistInput>;
+    let body: Partial<WatchlistInput>;
+    try {
+      body = (await request.json()) as Partial<WatchlistInput>;
+    } catch {
+      // Malformed JSON is a client error, not a server fault.
+      return jsonCors({ error: "Invalid JSON body" }, { status: 400 });
+    }
     if (!body?.symbol || typeof body.symbol !== "string") {
       return jsonCors({ error: "symbol is required" }, { status: 400 });
     }
