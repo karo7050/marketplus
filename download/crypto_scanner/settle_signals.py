@@ -214,25 +214,60 @@ def decide_settlement(evaluation: Dict, age_days: float) -> Dict:
 # Network I/O
 # ----------------------------------------------------------------------
 
-def _get_exchange():
-    """Lazy ccxt bybit (spot) client — imported here so importing this module
-    never requires ccxt (keeps unit tests dependency-free)."""
+def _get_exchange(force_retry: bool = False):
+    """Lazy ccxt client using the SAME exchange priority chain as the main
+    scanner (config.EXCHANGE_PRIORITY: bybit -> okx -> gate -> mexc -> kucoin).
+    Each candidate is validated with a real BTC/USDT OHLCV probe, because some
+    providers (e.g. Bybit) 403 GitHub Actions runners while others work.
+    Imported here so importing this module never requires ccxt (keeps unit
+    tests dependency-free)."""
     global _exchange
-    if _exchange is None:
-        import ccxt  # deferred: only settlement runs need it
+    if _exchange is not None and not force_retry:
+        return _exchange
+    import ccxt  # deferred: only settlement runs need it
 
-        _exchange = ccxt.bybit({"enableRateLimit": True})
-        _exchange.load_markets()
-    return _exchange
+    import config as _cfg
+
+    last_error = None
+    for ex_id in getattr(_cfg, "EXCHANGE_PRIORITY", ["bybit"]):
+        try:
+            ex_class = getattr(ccxt, ex_id)
+            ex = ex_class({"enableRateLimit": True,
+                           "options": {"defaultType": "spot"}})
+            ex.load_markets()
+            probe = ex.fetch_ohlcv("BTC/USDT", "1h", limit=2)
+            if probe:
+                _exchange = ex
+                return _exchange
+        except Exception as e:  # noqa: BLE001 — try the next provider
+            last_error = e
+            continue
+    raise RuntimeError(
+        f"No exchange reachable for settlement candles; last error: {last_error}"
+    )
 
 
 def _fetch_candles(symbol: str, timeframe: str, since_ms: int,
                    max_candles: int = MAX_CANDLES) -> List:
-    """Fetch OHLCV candles from Bybit spot since the given epoch ms."""
-    ex = _get_exchange()
-    candles = ex.fetch_ohlcv(symbol, timeframe=timeframe, since=since_ms,
-                             limit=max_candles)
-    return candles or []
+    """Fetch OHLCV candles since the given epoch ms; on exchange failure,
+    re-select the next working provider once before giving up."""
+    global _exchange
+    try:
+        ex = _get_exchange()
+    except Exception:
+        _exchange = None
+        ex = _get_exchange(force_retry=True)
+    try:
+        candles = ex.fetch_ohlcv(symbol, timeframe=timeframe, since=since_ms,
+                                 limit=max_candles)
+        return candles or []
+    except Exception:
+        # current provider may have started blocking mid-run — try the next one
+        _exchange = None
+        ex = _get_exchange(force_retry=True)
+        candles = ex.fetch_ohlcv(symbol, timeframe=timeframe, since=since_ms,
+                                 limit=max_candles)
+        return candles or []
 
 
 # ----------------------------------------------------------------------
