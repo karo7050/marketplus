@@ -105,7 +105,9 @@ interface GhRun {
   name: string;
   status: string;
   conclusion: string | null;
-  started_at: string | null;
+  // GitHub's list-runs response names this field run_started_at.
+  run_started_at?: string | null;
+  started_at?: string | null;
   updated_at: string | null;
   path: string;
   html_url: string;
@@ -113,10 +115,11 @@ interface GhRun {
 }
 
 function toAgentRun(r: GhRun): AgentRun {
+  const started = r.run_started_at ?? r.started_at ?? null;
   const duration =
-    r.started_at && r.updated_at
+    started && r.updated_at
       ? Math.round(
-          (new Date(r.updated_at).getTime() - new Date(r.started_at).getTime()) / 1000,
+          (new Date(r.updated_at).getTime() - new Date(started).getTime()) / 1000,
         )
       : null;
   return {
@@ -124,11 +127,25 @@ function toAgentRun(r: GhRun): AgentRun {
     name: r.name,
     status: r.status,
     conclusion: r.conclusion,
-    started_at: r.started_at,
+    started_at: started,
     updated_at: r.updated_at,
     duration_sec: duration,
     url: r.html_url,
   };
+}
+
+/**
+ * The monitor agent writes last_update as naive Tehran local time
+ * ("2026-12-27 18:06:41", fixed UTC+03:30 — Iran has no DST). Normalize it
+ * to a real UTC ISO string so the browser renders it correctly.
+ */
+function normalizeMonitorTime(s: string | null): string | null {
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
+    const iso = new Date(`${s.replace(" ", "T")}+03:30`).toISOString();
+    return Number.isNaN(new Date(iso).getTime()) ? s : iso;
+  }
+  return s;
 }
 
 const AGENT_DEFS = [
@@ -243,7 +260,7 @@ export async function agentsStatus(): Promise<AgentStatus> {
         entry_price: typeof c.entry_price === "number" ? c.entry_price : null,
         stop_loss: typeof c.stop_loss === "number" ? c.stop_loss : null,
         current_price: typeof c.current_price === "number" ? c.current_price : null,
-        last_update: c.last_update ?? null,
+        last_update: normalizeMonitorTime(c.last_update ?? null),
       }));
       monitorWatchlist = { available: true, coins };
     } catch (err) {

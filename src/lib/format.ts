@@ -65,6 +65,8 @@ export function timeAgo(iso: string | null | undefined): string {
   const now = Date.now();
   const diffMs = now - date.getTime();
   const sec = Math.floor(diffMs / 1000);
+  // Clock skew / future timestamps: never render a negative relative time.
+  if (sec < 0) return "just now";
   if (sec < 60) return `${sec}s ago`;
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min}m ago`;
