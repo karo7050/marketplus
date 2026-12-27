@@ -430,11 +430,13 @@ function sortValue(c: CoinRow, key: SortKey): number | string | null {
 function computeStats(list: CoinRow[]) {
   const longs = list.filter((c) => (c.direction ?? "").toUpperCase() === "LONG").length;
   const shorts = list.filter((c) => (c.direction ?? "").toUpperCase() === "SHORT").length;
+  // confidence is stored as a 0..1 fraction — keep the average a fraction
+  // here and scale at the display site so "53%" means 0.53, not 0.53%.
   const avgConf =
     list.length > 0
       ? list.reduce((s, c) => s + (c.confidence ?? 0), 0) / list.length
       : 0;
-  return { total: list.length, longs, shorts, avgConf };
+  return { total: list.length, longs, shorts, avgConf: avgConf * 100 };
 }
 
 function loadJson(key: string): unknown {

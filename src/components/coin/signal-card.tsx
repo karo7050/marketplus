@@ -160,7 +160,8 @@ export function SignalCard({ signal, currentPrice }: SignalCardProps) {
           <span className="text-muted-foreground">
             Confidence{" "}
             <span className="font-mono font-semibold text-foreground">
-              {(signal.confidence ?? 0).toFixed(0)}%
+              {/* confidence is a 0..1 fraction in the DB — scale to percent */}
+              {((signal.confidence ?? 0) * 100).toFixed(0)}%
             </span>
           </span>
           <span className="text-muted-foreground">

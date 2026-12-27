@@ -111,7 +111,10 @@ export function ConfidenceBar({
   value: number | null | undefined;
   className?: string;
 }) {
-  const v = Math.max(0, Math.min(100, value ?? 0));
+  // The scanner stores confidence as a 0..1 fraction (brain.py formats it
+  // with .0%); scale to percent here so the bar width and tone thresholds
+  // (70/40) mean real percentages.
+  const v = Math.max(0, Math.min(100, (value ?? 0) * 100));
   const tone =
     v >= 70 ? "bg-long" : v >= 40 ? "bg-amber-500/30" : "bg-short";
   return (

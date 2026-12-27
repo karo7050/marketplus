@@ -145,7 +145,9 @@ export default function AgentsPage() {
                       </div>
                       {agent.success_rate != null && (
                         <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                          {formatPercent(agent.success_rate, 0)} ok
+                          {/* success_rate is a 0..1 fraction — formatPercent
+                              expects percent units, so scale by 100 */}
+                          {formatPercent(agent.success_rate * 100, 0)} ok
                         </span>
                       )}
                     </div>
