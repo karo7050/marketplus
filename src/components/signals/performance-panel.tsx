@@ -62,6 +62,9 @@ export function PerformancePanel({ stats, loading }: PerformancePanelProps) {
   } = stats;
 
   const pf = profit_factor || 0;
+  // The performance API returns win_rate as a 0..1 fraction (wins / settled);
+  // scale to percent once here for the label, tone checks and gauge width.
+  const winRatePct = win_rate * 100;
 
   return (
     <Card className="py-4">
@@ -82,17 +85,17 @@ export function PerformancePanel({ stats, loading }: PerformancePanelProps) {
             <span
               className={cn(
                 "font-mono text-base font-semibold tabular-nums",
-                win_rate >= 50 ? "text-long" : "text-short",
+                winRatePct >= 50 ? "text-long" : "text-short",
               )}
             >
-              {win_rate.toFixed(1)}%
+              {winRatePct.toFixed(1)}%
             </span>
           </div>
           <Progress
-            value={win_rate}
+            value={winRatePct}
             className={cn(
               "mt-1 h-2",
-              win_rate >= 50
+              winRatePct >= 50
                 ? "[&>[data-slot=progress-indicator]]:bg-long"
                 : "[&>[data-slot=progress-indicator]]:bg-short",
             )}
