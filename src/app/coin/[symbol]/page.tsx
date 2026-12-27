@@ -36,6 +36,7 @@ import { IndicatorGrid } from "@/components/coin/indicator-grid";
 import { SmcPanel } from "@/components/coin/smc-panel";
 import { DerivativesPanel } from "@/components/coin/derivatives-panel";
 import { SignalCard } from "@/components/coin/signal-card";
+import { CandleChart } from "@/components/coin/candle-chart";
 import { useLivePrices } from "@/hooks/use-live-prices";
 
 function rsiTone(v: number | null | undefined) {
@@ -281,6 +282,12 @@ export default function CoinDetailPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Interactive chart (independent of the analysis API — renders from
+          the live kline chain, so it still works when analysis fails) */}
+      <div className="mt-6">
+        <CandleChart symbol={symbol} />
       </div>
 
       {/* Body */}

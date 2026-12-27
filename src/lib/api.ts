@@ -22,6 +22,21 @@ class ApiError extends Error {
   }
 }
 
+interface KlinesResponse {
+  symbol: string;
+  interval: string;
+  source: string | null;
+  candles: {
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[];
+  count: number;
+}
+
 /** Build a relative URL handled by Next.js API routes. */
 function apiUrl(path: string): string {
   return `${API_PREFIX}${path}`;
@@ -116,6 +131,12 @@ export const api = {
       : fetchJson<SignalsResponse>("/signals/active"),
 
   news: (limit = 20) => fetchJson<NewsResponse>(`/news?limit=${limit}`),
+
+  /** Real OHLCV candles for the interactive chart. */
+  klines: (symbol: string, interval: "15" | "60" | "240" | "D", limit = 200) =>
+    fetchJson<KlinesResponse>(
+      `/market/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
+    ),
 
   performance: () => fetchJson<PerformanceStats>("/performance"),
 
