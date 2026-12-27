@@ -16,6 +16,142 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+# Extended metric columns persisted alongside signals (Stage 2).
+# If the Supabase migration adding these columns has not been applied yet,
+# insert_signal falls back to inserting without them (Postgres 42703,
+# surfaced by PostgREST as PGRST204 "Could not find the '<col>' column").
+METRIC_COLUMNS = (
+    "adx",
+    "atr",
+    "atr_pct",
+    "rvol",
+    "oi_change_pct",
+    "funding_rate",
+    "liquidity_usd",
+    "breakout_flag",
+    "market_regime",
+)
+
+# One-time warning flag so a missing migration does not spam the logs
+_metrics_fallback_warned = False
+
+
+class _PostgrestResponse:
+    """Minimal stand-in for supabase-py's response object (only `.data`)."""
+
+    def __init__(self, data):
+        self.data = data
+
+
+class _PostgrestQueryBuilder:
+    """Minimal fluent query builder used ONLY when the `supabase` python
+    package is not installed (e.g. local dev sandbox). It mirrors the small
+    subset of the supabase-py API used by SupabaseDB via raw PostgREST.
+    Production environments with supabase-py installed never use this."""
+
+    def __init__(self, request_fn, table: str):
+        self._request = request_fn
+        self._table = table
+        self._method = "GET"
+        self._params: Dict[str, str] = {}
+        self._body = None
+        self._prefer = "return=representation"
+
+    def select(self, columns: str = "*"):
+        self._params["select"] = columns
+        return self
+
+    def eq(self, column: str, value):
+        self._params[column] = f"eq.{value}"
+        return self
+
+    def lt(self, column: str, value):
+        self._params[column] = f"lt.{value}"
+        return self
+
+    def gt(self, column: str, value):
+        self._params[column] = f"gt.{value}"
+        return self
+
+    def ilike(self, column: str, pattern: str):
+        self._params[column] = f"ilike.{pattern}"
+        return self
+
+    def order(self, column: str, desc: bool = False):
+        self._params["order"] = f"{column}.{'desc' if desc else 'asc'}"
+        return self
+
+    def limit(self, n: int):
+        self._params["limit"] = str(int(n))
+        return self
+
+    def insert(self, row):
+        self._method = "POST"
+        self._body = row
+        return self
+
+    def upsert(self, row, on_conflict: str = None):
+        self._method = "POST"
+        self._body = row
+        self._prefer = "resolution=merge-duplicates,return=representation"
+        if on_conflict:
+            self._params["on_conflict"] = on_conflict
+        return self
+
+    def update(self, row):
+        self._method = "PATCH"
+        self._body = row
+        return self
+
+    def delete(self):
+        self._method = "DELETE"
+        return self
+
+    def execute(self) -> _PostgrestResponse:
+        data = self._request(self._method, self._table, self._params, self._body, self._prefer)
+        return _PostgrestResponse(data)
+
+
+class _PostgrestRestClient:
+    """Raw-REST client with the same `.table(...)` surface as supabase-py."""
+
+    def __init__(self, url: str, key: str, timeout: int = 20):
+        self._base = url.rstrip("/")
+        self._key = key
+        self._timeout = timeout
+
+    def table(self, name: str) -> _PostgrestQueryBuilder:
+        return _PostgrestQueryBuilder(self._request, name)
+
+    def _request(self, method: str, table: str, params: Dict[str, str], body, prefer: str):
+        import requests as _requests
+
+        url = f"{self._base}/rest/v1/{table}"
+        headers = {
+            "apikey": self._key,
+            "Authorization": f"Bearer {self._key}",
+            "Content-Type": "application/json",
+            "Prefer": prefer,
+        }
+        resp = _requests.request(
+            method,
+            url,
+            params=params or None,
+            json=body,
+            headers=headers,
+            timeout=self._timeout,
+        )
+        if resp.status_code >= 400:
+            # Include the PostgREST error body so callers can detect codes
+            # such as 42703 (column does not exist).
+            raise Exception(f"PostgREST {resp.status_code}: {resp.text[:500]}")
+        if not resp.content:
+            return []
+        try:
+            return resp.json()
+        except Exception:
+            return []
+
 # Load .env file if python-dotenv is available
 try:
     from dotenv import load_dotenv
@@ -57,47 +193,137 @@ class SupabaseDB:
         self.enabled = bool(self.url and (self.service_key or self.anon_key))
         self._client = None
         if self.enabled:
+            key = self.service_key or self.anon_key
             try:
                 from supabase import create_client
-                key = self.service_key or self.anon_key
                 self._client = create_client(self.url, key)
                 print("[Supabase] Connected successfully", file=sys.stderr)
+            except ImportError:
+                # supabase-py not installed (local dev / sandbox): use raw REST.
+                try:
+                    self._client = _PostgrestRestClient(self.url, key)
+                    print("[Supabase] Using raw REST fallback (supabase package missing)", file=sys.stderr)
+                except Exception as e:
+                    print(f"[Supabase] REST fallback failed: {e}", file=sys.stderr)
+                    self.enabled = False
             except Exception as e:
                 print(f"[Supabase] Connection failed: {e}", file=sys.stderr)
                 self.enabled = False
 
     # ============== SIGNALS ==============
 
-    def insert_signal(self, signal: Dict[str, Any]) -> Optional[int]:
+    def insert_signal(self, signal: Dict[str, Any], metrics: Optional[Dict[str, Any]] = None) -> Optional[int]:
+        """Insert a signal. `metrics` carries extended columns (adx/atr/rvol/...);
+        keys whose value is None are skipped. If Supabase replies that a metric
+        column is missing (Postgres 42703, surfaced by PostgREST as PGRST204
+        "Could not find the '<col>' column" -> migration not applied yet) we
+        warn ONCE and retry without the metric columns so a scan never
+        crashes on this."""
         if not self.enabled:
             return None
+        row = {
+            "symbol": signal.get("symbol"),
+            "direction": signal.get("direction", "NEUTRAL"),
+            "entry_price": signal.get("entry_price"),
+            "stop_loss": signal.get("stop_loss"),
+            "target_1": signal.get("target_1"),
+            "target_2": signal.get("target_2"),
+            "target_3": signal.get("target_3"),
+            "risk_reward": signal.get("risk_reward"),
+            "confidence": signal.get("confidence", 0),
+            "signal_strength": signal.get("signal_strength"),
+            "long_score": signal.get("long_score", 0),
+            "short_score": signal.get("short_score", 0),
+            "rsi_1h": signal.get("rsi_1h"),
+            "rsi_4h": signal.get("rsi_4h"),
+            "reasons_pro": _parse_reasons(signal.get("reasons_pro")),
+            "reasons_con": _parse_reasons(signal.get("reasons_con")),
+            "brain_reasoning": signal.get("brain_reasoning"),
+            "status": signal.get("status", "ACTIVE"),
+        }
+        metrics = metrics or {}
+        metric_fields = {k: metrics[k] for k in METRIC_COLUMNS if metrics.get(k) is not None}
+        if metric_fields:
+            row.update(metric_fields)
         try:
-            row = {
-                "symbol": signal.get("symbol"),
-                "direction": signal.get("direction", "NEUTRAL"),
-                "entry_price": signal.get("entry_price"),
-                "stop_loss": signal.get("stop_loss"),
-                "target_1": signal.get("target_1"),
-                "target_2": signal.get("target_2"),
-                "target_3": signal.get("target_3"),
-                "risk_reward": signal.get("risk_reward"),
-                "confidence": signal.get("confidence", 0),
-                "signal_strength": signal.get("signal_strength"),
-                "long_score": signal.get("long_score", 0),
-                "short_score": signal.get("short_score", 0),
-                "rsi_1h": signal.get("rsi_1h"),
-                "rsi_4h": signal.get("rsi_4h"),
-                "reasons_pro": _parse_reasons(signal.get("reasons_pro")),
-                "reasons_con": _parse_reasons(signal.get("reasons_con")),
-                "brain_reasoning": signal.get("brain_reasoning"),
-                "status": signal.get("status", "ACTIVE"),
-            }
             result = self._client.table("signals").insert(row).execute()
             if result.data:
                 return result.data[0].get("id")
         except Exception as e:
-            print(f"[Supabase] insert_signal failed: {e}", file=sys.stderr)
+            err_txt = str(e)
+            missing_column = (
+                "42703" in err_txt
+                or "PGRST204" in err_txt
+                or "does not exist" in err_txt
+                or "Could not find the" in err_txt
+            )
+            if metric_fields and missing_column:
+                global _metrics_fallback_warned
+                if not _metrics_fallback_warned:
+                    print(
+                        "[Supabase] metrics columns missing (migration not applied) "
+                        "- inserting signals WITHOUT metrics",
+                        file=sys.stderr,
+                    )
+                    _metrics_fallback_warned = True
+                base_row = {k: v for k, v in row.items() if k not in metric_fields}
+                try:
+                    result = self._client.table("signals").insert(base_row).execute()
+                    if result.data:
+                        return result.data[0].get("id")
+                except Exception as e2:
+                    print(f"[Supabase] insert_signal (no metrics) failed: {e2}", file=sys.stderr)
+            else:
+                print(f"[Supabase] insert_signal failed: {e}", file=sys.stderr)
         return None
+
+    def update_signal(self, symbol: str, created_at: str, fields: Dict[str, Any]) -> bool:
+        """UPDATE signals SET fields WHERE symbol=... AND created_at=...
+        Returns True when at least one row was updated; logs errors."""
+        if not self.enabled:
+            return False
+        if not symbol or not created_at or not fields:
+            return False
+        try:
+            result = (
+                self._client.table("signals")
+                .update(fields)
+                .eq("symbol", symbol)
+                .eq("created_at", created_at)
+                .execute()
+            )
+            rows = getattr(result, "data", None) or []
+            if not rows:
+                print(
+                    f"[Supabase] update_signal matched 0 rows: {symbol} @ {created_at}",
+                    file=sys.stderr,
+                )
+                return False
+            return True
+        except Exception as e:
+            print(f"[Supabase] update_signal failed: {e}", file=sys.stderr)
+            return False
+
+    def get_recent_news_keys(self, limit: int = 300) -> List[tuple]:
+        """(title, source) pairs of the most recent news rows — used for
+        cross-run dedup before inserting new items."""
+        if not self.enabled:
+            return []
+        try:
+            result = (
+                self._client.table("news")
+                .select("title,source")
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            return [
+                (str(r.get("title") or ""), str(r.get("source") or ""))
+                for r in (result.data or [])
+            ]
+        except Exception as e:
+            print(f"[Supabase] get_recent_news_keys failed: {e}", file=sys.stderr)
+            return []
 
     def get_recent_signals(self, limit: int = 20) -> List[Dict]:
         if not self.enabled:

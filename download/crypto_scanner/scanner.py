@@ -106,11 +106,11 @@ class UnifiedScanner:
             order_book = self.fetcher.fetch_order_book(symbol)
             ob_analysis = LiquidityAnalyzer.analyze_order_book(order_book) if order_book else {}
 
-            # 10. وضعیت RSI
+            # 10. وضعیت RSI (صادقانه: اگر محاسبه نشد None - نه عدد جعلی 50)
             state_1h = analysis.get('1h', {}).get('state', {})
             state_4h = analysis.get('4h', {}).get('state', {})
-            rsi_1h = state_1h.get('rsi', 50)
-            rsi_4h = state_4h.get('rsi', 50)
+            rsi_1h = state_1h.get('rsi') if isinstance(state_1h, dict) else None
+            rsi_4h = state_4h.get('rsi') if isinstance(state_4h, dict) else None
 
             # ===== امتیازدهی =====
             long_score = 0
@@ -258,36 +258,37 @@ class UnifiedScanner:
                     reasons_pro.append(f"ضعیف‌تر از BTC")
 
             # ===== فیلتر RSI (بحرانی) =====
-            # اگر RSI اشباع فروش است، شورت نده
-            if rsi_1h < 25 or rsi_4h < 25:
-                short_score *= 0.2  # کاهش شدید امتیاز شورت
-                reasons_con.append(f"⚠ RSI اشباع فروش ({rsi_1h:.0f}/{rsi_4h:.0f}) - احتمال بازگشت")
-                # اگر اشباع شدید، شورت را صفر کن
-                if rsi_1h < 20 or rsi_4h < 20:
-                    short_score = 0
-                    reasons_con.append("🚨 اشباع فروش شدید - شورت ممنوع!")
+            # RSI ممکن است None باشد (داده ناکافی) - هرگز 50 جعلی فرض نکن
+            rsi_values = [r for r in (rsi_1h, rsi_4h) if isinstance(r, (int, float))]
+            rsi_show_1h = f"{rsi_1h:.0f}" if isinstance(rsi_1h, (int, float)) else "نامشخص"
+            rsi_show_4h = f"{rsi_4h:.0f}" if isinstance(rsi_4h, (int, float)) else "نامشخص"
 
-            # اگر RSI اشباع خرید است، لانگ نده
-            if rsi_1h > 75 or rsi_4h > 75:
-                long_score *= 0.2
-                reasons_con.append(f"⚠ RSI اشباع خرید ({rsi_1h:.0f}/{rsi_4h:.0f}) - احتمال ریزش")
-                if rsi_1h > 80 or rsi_4h > 80:
-                    long_score = 0
-                    reasons_con.append("🚨 اشباع خرید شدید - لانگ ممنوع!")
+            if not rsi_values:
+                # RSI در دسترس نبود - مؤلفه RSI را نادیده بگیر و صادقانه ذکر کن
+                reasons_con.append("RSI unavailable - فیلتر اشباع اعمال نشد")
+            else:
+                # اگر RSI اشباع فروش است، شورت نده
+                if any(r < 25 for r in rsi_values):
+                    short_score *= 0.2  # کاهش شدید امتیاز شورت
+                    reasons_con.append(f"⚠ RSI اشباع فروش ({rsi_show_1h}/{rsi_show_4h}) - احتمال بازگشت")
+                    # اگر اشباع شدید، شورت را صفر کن
+                    if any(r < 20 for r in rsi_values):
+                        short_score = 0
+                        reasons_con.append("🚨 اشباع فروش شدید - شورت ممنوع!")
 
-            # ===== فیلتر کیفیت سیگنال =====
-            # فقط LONG/SHORT با RR >= 1:2 منتشر شود
-            if decision.decision in [Decision.LONG, Decision.SHORT]:
-                if decision.risk_reward < 2.0 and decision.risk_reward > 0:
-                    # RR پایین → WAIT
-                    old = decision.decision.value
-                    decision.decision = Decision.WAIT
-                    decision.confidence = 0.35
-                    decision.brain_reasoning = f"RR پایین (1:{decision.risk_reward:.1f}) → WAIT"
-                    reasons_con.append(f"RR پایین: 1:{decision.risk_reward:.1f}")
+                # اگر RSI اشباع خرید است، لانگ نده
+                if any(r > 75 for r in rsi_values):
+                    long_score *= 0.2
+                    reasons_con.append(f"⚠ RSI اشباع خرید ({rsi_show_1h}/{rsi_show_4h}) - احتمال ریزش")
+                    if any(r > 80 for r in rsi_values):
+                        long_score = 0
+                        reasons_con.append("🚨 اشباع خرید شدید - لانگ ممنوع!")
 
             # ===== تصمیم نهایی با consistency check =====
             score_diff = abs(long_score - short_score)
+
+            setup = None            # setup واقعی محاسبه‌شده برای جهت انتخابی
+            setup_direction = None  # LONG/SHORT که setup برای آن محاسبه شده
 
             # بررسی consistency با اسکن قبلی
             symbol_key = symbol
@@ -306,12 +307,14 @@ class UnifiedScanner:
                             decision.confidence = prev_result['confidence'] * 0.8  # کاهش اعتماد
                             decision.brain_reasoning = f"نگه‌داری از اسکن قبلی (cooldown)"
                             setup = EntryExitCalculator.calculate_long_setup(analysis, ob_analysis)
+                            setup_direction = 'LONG'
                             self._apply_setup(decision, setup)
                         elif prev_dir == 'SHORT' and short_score > long_score:
                             decision.decision = Decision.SHORT
                             decision.confidence = prev_result['confidence'] * 0.8
                             decision.brain_reasoning = f"نگه‌داری از اسکن قبلی (cooldown)"
                             setup = EntryExitCalculator.calculate_short_setup(analysis, ob_analysis)
+                            setup_direction = 'SHORT'
                             self._apply_setup(decision, setup)
                         else:
                             decision.decision = Decision.WAIT
@@ -327,12 +330,26 @@ class UnifiedScanner:
                 decision.decision = Decision.LONG
                 decision.confidence = min(long_score / 80 + 0.2, 1.0)
                 setup = EntryExitCalculator.calculate_long_setup(analysis, ob_analysis)
+                setup_direction = 'LONG'
                 self._apply_setup(decision, setup)
             else:
                 decision.decision = Decision.SHORT
                 decision.confidence = min(short_score / 80 + 0.2, 1.0)
                 setup = EntryExitCalculator.calculate_short_setup(analysis, ob_analysis)
+                setup_direction = 'SHORT'
                 self._apply_setup(decision, setup)
+
+            # ===== فیلتر کیفیت سیگنال (RR >= 1:2) =====
+            # این gate باید بعد از تعیین جهت و setup اعمال شود وگرنه dead code است
+            if decision.decision in [Decision.LONG, Decision.SHORT]:
+                rr = decision.risk_reward
+                if not isinstance(rr, (int, float)) or rr < 2.0:
+                    rr_txt = f"1:{rr:.1f}" if isinstance(rr, (int, float)) else "نامشخص"
+                    decision.decision = Decision.WAIT
+                    decision.confidence = 0.35
+                    # امتیازها حفظ می‌شوند؛ فقط انتشار سیگنال رد می‌شود
+                    reasons_con.append("RR below 1:2 minimum — setup rejected")
+                    decision.brain_reasoning = f"RR پایین ({rr_txt}) → WAIT"
 
             # ذخیره نتیجه برای اسکن بعدی
             self.last_scan_results[symbol_key] = {
@@ -354,7 +371,8 @@ class UnifiedScanner:
                 decision.signal_strength = "خنثی"
 
             # خلاصه‌ها
-            decision.market_scan_summary = f"امتیاز: {max(long_score, short_score):.0f}/100 | RSI: {rsi_1h:.0f}"
+            rsi_summary = f"RSI: {rsi_1h:.0f}" if isinstance(rsi_1h, (int, float)) else "RSI unavailable"
+            decision.market_scan_summary = f"امتیاز: {max(long_score, short_score):.0f}/100 | {rsi_summary}"
             decision.fundamental_summary = f"روند: {trend.get('overall_bias', '')} | SMC: {smc_data.get('combined_direction', '')}"
             decision.bullish_summary = f"لانگ: {long_score:.0f} | شورت: {short_score:.0f}"
             decision.bearish_summary = f"اختلاف: {score_diff:.0f}"
@@ -365,12 +383,61 @@ class UnifiedScanner:
             decision.brain_reasoning = f"اسکنر: {decision.decision.value} (امتیاز لانگ: {long_score:.0f} / شورت: {short_score:.0f})"
             decision.final_analysis = decision.brain_reasoning
 
+            # ===== متریک‌های واقعی برای ذخیره در Supabase =====
+            # فقط از مقادیری که واقعا محاسبه شده‌اند؛ هیچ چیزی اختراع نمی‌شود
+            metrics = {}
+            try:
+                adx_4h = state_4h.get('adx') if isinstance(state_4h, dict) else None
+                atr_4h = state_4h.get('atr') if isinstance(state_4h, dict) else None
+                close_4h = state_4h.get('close') if isinstance(state_4h, dict) else None
+                if isinstance(adx_4h, (int, float)):
+                    metrics['adx'] = float(adx_4h)
+                if isinstance(atr_4h, (int, float)) and atr_4h > 0:
+                    metrics['atr'] = float(atr_4h)
+                    if isinstance(close_4h, (int, float)) and close_4h > 0:
+                        metrics['atr_pct'] = float(atr_4h) / float(close_4h) * 100
+                rvol_1h = state_1h.get('volume_ratio') if isinstance(state_1h, dict) else None
+                if isinstance(rvol_1h, (int, float)) and rvol_1h > 0:
+                    metrics['rvol'] = float(rvol_1h)
+
+                # OI/Funding: اول Coinalyze؛ در نبودش funding از fallback اریبیت (Bybit)
+                if coinalyze_data.get('available'):
+                    if isinstance(coinalyze_data.get('oi_change_pct'), (int, float)):
+                        metrics['oi_change_pct'] = float(coinalyze_data['oi_change_pct'])
+                    if isinstance(coinalyze_data.get('funding_rate'), (int, float)):
+                        metrics['funding_rate'] = float(coinalyze_data['funding_rate'])
+                elif isinstance(oi_data, dict) and isinstance(oi_data.get('funding_rate'), (int, float)):
+                    metrics['funding_rate'] = float(oi_data['funding_rate'])
+
+                # نقدینگی order book: عمق USD سطوح top-5 هر طرف
+                if order_book and order_book.get('bids') is not None and order_book.get('asks') is not None:
+                    liq_usd = 0.0
+                    for side_df in (order_book['bids'].head(5), order_book['asks'].head(5)):
+                        for _, ob_row in side_df.iterrows():
+                            liq_usd += float(ob_row['price']) * float(ob_row['amount'])
+                    if liq_usd > 0:
+                        metrics['liquidity_usd'] = round(liq_usd, 2)
+
+                # رژیم بازار از Pre-Filter (برچسب واقعی BTC regime)
+                pre_filter_info = coin.get('_pre_filter') if isinstance(coin, dict) else None
+                if isinstance(pre_filter_info, dict) and pre_filter_info.get('btc_regime'):
+                    metrics['market_regime'] = pre_filter_info['btc_regime']
+
+                # بریک‌اوت: از استراتژی ورود واقعی setup (ورود بعد از شکست دیوار/سطح)
+                if isinstance(setup, dict) and setup_direction in ('LONG', 'SHORT'):
+                    strategy_txt = setup.get('entry_strategy', '') or ''
+                    if 'شکست' in strategy_txt:
+                        metrics['breakout_flag'] = 'BREAKOUT' if setup_direction == 'LONG' else 'BREAKDOWN'
+            except Exception as _metrics_err:
+                logger.debug(f"metrics build failed for {symbol}: {_metrics_err}")
+
             # ذخیره داده‌ها
             decision.data = {
                 'long_score': long_score,
                 'short_score': short_score,
                 'rsi_1h': rsi_1h,
                 'rsi_4h': rsi_4h,
+                'metrics': metrics,
                 'trend': trend,
                 'smc': smc_data,
                 'pa_1h': pa_1h,

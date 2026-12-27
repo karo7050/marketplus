@@ -21,9 +21,10 @@ import requests
 import os
 import sys
 import time
+import calendar
 import logging
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -166,11 +167,24 @@ class NewsAgent:
                 if not title:
                     continue
 
+                # تاریخ واقعی انتشار مقاله (published_parsed -> ISO UTC)
+                # نه زمان ingestion — feedparser تاریخ فید را به UTC نرمال می‌کند
+                published_iso = None
+                parsed_date = entry.get('published_parsed') or entry.get('updated_parsed')
+                if parsed_date:
+                    try:
+                        published_iso = datetime.fromtimestamp(
+                            calendar.timegm(parsed_date), tz=timezone.utc
+                        ).isoformat()
+                    except Exception:
+                        published_iso = None
+
                 news = {
                     'title': title,
                     'link': link,
                     'source': source,
                     'published': published,
+                    'published_iso': published_iso,
                     'summary': summary[:200],
                 }
 
@@ -464,6 +478,7 @@ class NewsAgent:
                         impact=n.get('impact', 'medium'),
                         sentiment=n.get('direction', 'neutral'),
                         keywords=n.get('keywords', []) or [],
+                        published_at=n.get('published_iso'),
                     )
                     _saved += 1
                 except Exception as _e:

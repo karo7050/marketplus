@@ -75,6 +75,9 @@ class Database:
         self.db_path = db_path or DB_PATH
         self._init_db()
         self.sb = get_supabase()
+        # Cross-run news dedup cache: (title, source) of recent Supabase rows,
+        # loaded lazily on the first Supabase save_news call.
+        self._sb_news_keys = None
 
     def _init_db(self):
         """ایجاد جداول"""
@@ -207,7 +210,7 @@ class Database:
                     targets: List[float], rr: float, confidence: float,
                     strength: str, long_score: float, short_score: float,
                     rsi_1h: float, rsi_4h: float, reasons_pro: List[str],
-                    reasons_con: List[str], reasoning: str):
+                    reasons_con: List[str], reasoning: str, metrics: Dict = None):
         """ذخیره سیگنال (SQLite + Supabase)"""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
@@ -233,7 +236,7 @@ class Database:
         finally:
             conn.close()
 
-        # Also write to Supabase if configured
+        # Also write to Supabase if configured (metrics -> extended columns)
         if self.sb:
             try:
                 self.sb.insert_signal({
@@ -255,7 +258,7 @@ class Database:
                     "reasons_con": reasons_con,
                     "brain_reasoning": reasoning,
                     "status": "ACTIVE",
-                })
+                }, metrics=metrics)
             except Exception as e:
                 logger.debug(f"Supabase save_signal failed: {e}")
 
@@ -323,27 +326,47 @@ class Database:
             'profit_factor': round(profit_factor, 2),
         }
 
+    def _get_supabase_news_keys(self):
+        """(title, source) کلیدهای اخبار اخیر از Supabase برای dedup بین اجراها.
+        یک‌بار load می‌شود و کلیدهای درج‌شده در همین run هم به آن اضافه می‌شوند."""
+        if self._sb_news_keys is None:
+            keys = set()
+            if self.sb:
+                try:
+                    keys = set(self.sb.get_recent_news_keys(300))
+                except Exception as e:
+                    logger.debug(f"Supabase news dedup fetch failed: {e}")
+            self._sb_news_keys = keys
+        return self._sb_news_keys
+
     def save_news(self, title: str, title_fa: str, source: str, link: str,
-                  direction: str, impact: str, sentiment: str, keywords: List[str]):
-        """ذخیره خبر (SQLite + Supabase)"""
+                  direction: str, impact: str, sentiment: str, keywords: List[str],
+                  published_at: str = None):
+        """ذخیره خبر (SQLite + Supabase)
+        published_at: تاریخ واقعی انتشار مقاله (ISO UTC) از فید - نه زمان ingestion.
+        dedup: SQLite با UNIQUE(title,source)؛ Supabase با مقایسه ۳۰۰ ردیف اخیر."""
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
         now = datetime.utcnow().isoformat()
         try:
             c.execute('''INSERT OR IGNORE INTO news
-                (title, title_fa, source, link, direction, impact, sentiment, keywords, created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)''',
+                (title, title_fa, source, link, direction, impact, sentiment, keywords, published_at, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)''',
                 (title, title_fa, source, link, direction, impact, sentiment,
-                 json.dumps(keywords, ensure_ascii=False), now))
+                 json.dumps(keywords, ensure_ascii=False), published_at, now))
             conn.commit()
         except Exception as e:
             pass
         finally:
             conn.close()
 
-        # Also write to Supabase if configured
+        # Also write to Supabase if configured (with cross-run dedup)
         if self.sb:
             try:
+                news_key = (str(title or ''), str(source or ''))
+                if news_key in self._get_supabase_news_keys():
+                    logger.debug(f"Supabase news dedup skip: {title[:60]}")
+                    return
                 self.sb.insert_news({
                     "title": title,
                     "title_fa": title_fa,
@@ -353,8 +376,10 @@ class Database:
                     "impact": impact,
                     "sentiment": sentiment,
                     "keywords": keywords,
-                    "published_at": now,
+                    "published_at": published_at,
                 })
+                # keep the in-run cache consistent
+                self._sb_news_keys.add(news_key)
             except Exception as e:
                 logger.debug(f"Supabase save_news failed: {e}")
 

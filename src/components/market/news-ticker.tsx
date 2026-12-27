@@ -8,7 +8,6 @@ import type { NewsItem } from "@/types";
 import { api, ApiError } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/common/states";
-import { baseSymbol } from "@/lib/format";
 
 function impactTone(impact?: string | null) {
   const v = (impact || "").toUpperCase();
@@ -146,6 +145,3 @@ export function NewsTicker() {
     </div>
   );
 }
-
-// Silence unused import in some builds.
-void baseSymbol;

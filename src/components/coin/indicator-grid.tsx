@@ -10,12 +10,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import type { LucideIcon } from "lucide-react";
-import {
-  Activity,
-  Gauge,
-  Wind,
-  ChartColumn,
-} from "lucide-react";
+import { Activity } from "lucide-react";
 
 interface Indicator {
   label: string;
@@ -124,5 +119,3 @@ export function IndicatorGrid({ indicators, className }: IndicatorGridProps) {
     </div>
   );
 }
-
-export { Gauge, Wind, ChartColumn };

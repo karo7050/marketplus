@@ -45,6 +45,18 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _run_settlement_safely():
+    """تسویه سیگنال‌ها (WIN/LOSS/AMBIGUOUS/EXPIRED) — هرگز نباید مانیتور را بشکند."""
+    try:
+        import settle_signals
+        summary = settle_signals.run_settlement(limit_per_run=60)
+        logger.info(f"Settlement summary: {summary}")
+        return summary
+    except Exception as e:
+        logger.warning(f"Settlement failed (ignored): {e}")
+        return None
+
+
 def run_hourly_monitor():
     """پایش مداوم بازار"""
     start_time = time.time()
@@ -57,6 +69,8 @@ def run_hourly_monitor():
 
     if not active_coins:
         logger.info("watchlist خالی است")
+        # تسویه سیگنال‌ها مستقل از watchlist است — حتی با لیست خالی اجرا شود
+        _run_settlement_safely()
         return True
 
     logger.info(f"تعداد کوین‌های فعال: {len(active_coins)}")
@@ -122,6 +136,9 @@ def run_hourly_monitor():
             logger.warning(f"خطا در پایش {symbol}: {e}")
 
     wl.cleanup_expired()
+
+    # تسویه سیگنال‌های ACTIVE در Supabase (بدون خطر برای مانیتور)
+    _run_settlement_safely()
 
     duration = time.time() - start_time
     logger.info(f"پایش کامل - {alerts_sent} هشدار - {duration:.1f}s")

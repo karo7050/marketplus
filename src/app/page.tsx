@@ -163,11 +163,13 @@ export default function DashboardPage() {
 
       {scanResult && (
         <div className="mt-3 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-foreground">
-          Last scan: {scanResult.total} coins ·{" "}
-          <span className="text-long">{scanResult.longs} longs</span> ·{" "}
-          <span className="text-short">{scanResult.shorts} shorts</span>
+          Scan trigger dispatched — DB snapshot: {scanResult.total} signals
+          (latest rows) · <span className="text-long">{scanResult.longs} long</span> ·{" "}
+          <span className="text-short">{scanResult.shorts} short</span>
           {typeof scanResult.active === "number" &&
             ` · ${scanResult.active} active`}
+          {" "}— these are the latest stored rows, not live scan output; fresh
+          scan results appear ~5 min after trigger.
         </div>
       )}
 

@@ -33,32 +33,70 @@ type DirectionFilter = "ALL" | "LONG" | "SHORT";
 
 export default function SignalsPage() {
   const [active, setActive] = useState<Signal[]>([]);
-  const [recent, setRecent] = useState<Signal[]>([]);
+  const [history, setHistory] = useState<Signal[]>([]);
   const [perf, setPerf] = useState<PerformanceStats | null>(null);
+  // Per-section errors — a failing request must surface as a real error
+  // with Retry, never as a fake empty state.
+  const [activeError, setActiveError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [perfError, setPerfError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [dirFilter, setDirFilter] = useState<DirectionFilter>("ALL");
   const reqId = useRef(0);
 
   const load = useCallback(async () => {
     const id = ++reqId.current;
-    try {
-      const [act, rec, p] = await Promise.all([
-        api.activeSignals().catch(() => ({ signals: [] as Signal[], count: 0 })),
-        api.signals(50),
-        api.performance().catch(() => null),
-      ]);
-      if (id !== reqId.current) return;
-      setActive(act.signals);
-      setRecent(rec.signals);
-      setPerf(p);
-      setError(null);
-    } catch (err) {
-      if (id !== reqId.current) return;
-      setError(err instanceof ApiError ? err.message : "Failed to load signals");
-    } finally {
-      if (id === reqId.current) setLoading(false);
+    // Independent requests: one failing section must not blank the others.
+    const [actRes, histRes, perfRes] = await Promise.allSettled([
+      api.activeSignals(),
+      api.signals(200, "ALL"),
+      api.performance(),
+    ]);
+    if (id !== reqId.current) return;
+
+    if (actRes.status === "fulfilled") {
+      setActive(actRes.value.signals);
+      setActiveError(null);
+    } else {
+      setActive([]);
+      setActiveError(
+        actRes.reason instanceof ApiError
+          ? actRes.reason.message
+          : "Failed to load active signals",
+      );
     }
+
+    // History = settled/expired rows only. The ALL fetch includes still-ACTIVE
+    // rows; exclude them here so the two tabs never overlap.
+    if (histRes.status === "fulfilled") {
+      setHistory(
+        histRes.value.signals.filter(
+          (s) => (s.status ?? "").toUpperCase() !== "ACTIVE",
+        ),
+      );
+      setHistoryError(null);
+    } else {
+      setHistory([]);
+      setHistoryError(
+        histRes.reason instanceof ApiError
+          ? histRes.reason.message
+          : "Failed to load signal history",
+      );
+    }
+
+    if (perfRes.status === "fulfilled") {
+      setPerf(perfRes.value);
+      setPerfError(null);
+    } else {
+      setPerf(null);
+      setPerfError(
+        perfRes.reason instanceof ApiError
+          ? perfRes.reason.message
+          : "Failed to load performance",
+      );
+    }
+
+    setLoading(false);
   }, []);
 
   // Manual refresh shows the skeleton again (event handler, not an effect).
@@ -83,9 +121,9 @@ export default function SignalsPage() {
     () => filterByDirection(active),
     [active, dirFilter],
   );
-  const recentFiltered = useMemo(
-    () => filterByDirection(recent),
-    [recent, dirFilter],
+  const historyFiltered = useMemo(
+    () => filterByDirection(history),
+    [history, dirFilter],
   );
 
   const activeLongs = active.filter((s) => s.direction?.toUpperCase() === "LONG").length;
@@ -101,7 +139,7 @@ export default function SignalsPage() {
             Signals
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Active setups, recent history and overall performance.
+            Active setups, settled/expired history and overall performance.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
@@ -143,7 +181,25 @@ export default function SignalsPage() {
       {/* Performance panel */}
       <section className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-1">
-          <PerformancePanel stats={perf} loading={loading} />
+          {loading ? (
+            <PerformancePanel stats={perf} loading={loading} />
+          ) : perfError ? (
+            <Card className="py-4">
+              <CardHeader className="px-4 pb-2">
+                <CardTitle className="text-sm">Performance</CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pt-2">
+                <ErrorState
+                  title="Failed to load performance"
+                  message={perfError}
+                  onRetry={refresh}
+                  className="py-4"
+                />
+              </CardContent>
+            </Card>
+          ) : (
+            <PerformancePanel stats={perf} loading={loading} />
+          )}
         </div>
 
         {/* Tabs */}
@@ -161,7 +217,7 @@ export default function SignalsPage() {
                 <History className="size-3.5" aria-hidden="true" />
                 History
                 <span className="ml-1 rounded bg-secondary px-1.5 text-[10px] text-muted-foreground">
-                  {recentFiltered.length}
+                  {historyFiltered.length}
                 </span>
               </TabsTrigger>
             </TabsList>
@@ -178,9 +234,13 @@ export default function SignalsPage() {
                         <Skeleton key={i} className="h-10 w-full" />
                       ))}
                     </div>
-                  ) : error ? (
+                  ) : activeError ? (
                     <div className="p-4">
-                      <ErrorState message={error} onRetry={refresh} />
+                      <ErrorState
+                        title="Failed to load active signals"
+                        message={activeError}
+                        onRetry={refresh}
+                      />
                     </div>
                   ) : activeFiltered.length === 0 ? (
                     <EmptyState
@@ -206,7 +266,9 @@ export default function SignalsPage() {
             <TabsContent value="history">
               <Card>
                 <CardHeader className="border-b px-4 py-3">
-                  <CardTitle className="text-sm">Recent Signal History</CardTitle>
+                  <CardTitle className="text-sm">
+                    Settled &amp; Expired Signals
+                  </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
                   {loading ? (
@@ -215,20 +277,24 @@ export default function SignalsPage() {
                         <Skeleton key={i} className="h-10 w-full" />
                       ))}
                     </div>
-                  ) : error ? (
+                  ) : historyError ? (
                     <div className="p-4">
-                      <ErrorState message={error} onRetry={refresh} />
+                      <ErrorState
+                        title="Failed to load signal history"
+                        message={historyError}
+                        onRetry={refresh}
+                      />
                     </div>
-                  ) : recentFiltered.length === 0 ? (
+                  ) : historyFiltered.length === 0 ? (
                     <EmptyState
-                      title="No signal history"
-                      message="Signals will appear here once the scanner runs."
+                      title="No settled signals yet"
+                      message="The settlement engine marks outcomes (WIN/LOSS/EXPIRED) automatically — they will appear here once processed."
                       className="mx-4 my-6"
                     />
                   ) : (
                     <SignalTable
-                      signals={recentFiltered}
-                      emptyMessage="No recent signals."
+                      signals={historyFiltered}
+                      emptyMessage="No settled signals."
                       showResult
                     />
                   )}

@@ -1,0 +1,857 @@
+     1→// ====== Scanner Data Access Layer (Supabase JS) ======
+     2→// Reads directly from Supabase PostgreSQL using @supabase/supabase-js.
+     3→// Live prices are fetched from Binance public mirrors with CoinGecko fallback.
+     4→// All functions are server-side only.
+     5→//
+     6→// IMPORTANT (honesty rules):
+     7→// - Every metric that is not available is returned as `null` — never a
+     8→//   fabricated placeholder (no fake ADX/ATR/BOS values).
+     9→// - Cloudflare Workers cannot reach api.binance.com from their egress IPs,
+    10→//   so we try data-api.binance.vision first (public market-data mirror),
+    11→//   then api.binance.com, then CoinGecko for the major assets.
+    12→
+    13→import { createClient, SupabaseClient } from "@supabase/supabase-js";
+    14→
+    15→// ====== Types ======
+    16→
+    17→export interface MarketOverviewData {
+    18→  btc_price: number | null;
+    19→  btc_change_24h: number | null;
+    20→  eth_price: number | null;
+    21→  eth_change_24h: number | null;
+    22→  btc_funding: number | null;
+    23→  btc_oi: number | null;
+    24→  btc_ls_ratio: { long: number | null; short: number | null };
+    25→  price_source: string;
+    26→  timestamp?: string;
+    27→}
+    28→
+    29→export interface SignalRow {
+    30→  id: number;
+    31→  symbol: string;
+    32→  direction: string;
+    33→  entry_price: number | null;
+    34→  stop_loss: number | null;
+    35→  target_1: number | null;
+    36→  target_2: number | null;
+    37→  target_3: number | null;
+    38→  risk_reward: number | null;
+    39→  confidence: number | null;
+    40→  signal_strength: string | null;
+    41→  long_score: number | null;
+    42→  short_score: number | null;
+    43→  rsi_1h: number | null;
+    44→  rsi_4h: number | null;
+    45→  reasons_pro: string[] | null;
+    46→  reasons_con: string[] | null;
+    47→  brain_reasoning: string | null;
+    48→  status: string;
+    49→  result: string | null;
+    50→  return_pct: number | null;
+    51→  created_at: string;
+    52→  settled_at: string | null;
+    53→}
+    54→
+    55→export interface NewsRow {
+    56→  id: number;
+    57→  title: string;
+    58→  title_fa: string | null;
+    59→  source: string | null;
+    60→  link: string | null;
+    61→  direction: string | null;
+    62→  impact: string | null;
+    63→  sentiment: string | null;
+    64→  keywords: string[] | null;
+    65→  published_at: string | null;
+    66→  created_at: string;
+    67→}
+    68→
+    69→export interface PerformanceData {
+    70→  total_signals: number;
+    71→  wins: number;
+    72→  losses: number;
+    73→  win_rate: number;
+    74→  avg_win: number;
+    75→  avg_loss: number;
+    76→  profit_factor: number;
+    77→  max_drawdown: number;
+    78→}
+    79→
+    80→export interface CoinListRow extends SignalRow {
+    81→  price?: number | null;
+    82→  change_24h?: number | null;
+    83→  volume_24h?: number | null;
+    84→}
+    85→
+    86→export interface CoinAnalysisData {
+    87→  symbol: string;
+    88→  price: number | null;
+    89→  price_source: string;
+    90→  rsi_1h: number | null;
+    91→  rsi_4h: number | null;
+    92→  adx: number | null; // not stored by the scanner -> always null (honest)
+    93→  atr: number | null; // not stored by the scanner -> always null (honest)
+    94→  trend_1h: string | null;
+    95→  trend_4h: string | null;
+    96→  smc: {
+    97→    direction: string | null;
+    98→    score: number | null;
+    99→    structure: string | null; // not stored -> null (never fabricated)
+   100→  };
+   101→  derivatives: {
+   102→    oi: number | null;
+   103→    oi_change: number | null;
+   104→    funding: number | null;
+   105→    long_ratio: number | null;
+   106→    short_ratio: number | null;
+   107→    liquidations_long: number | null;
+   108→    liquidations_short: number | null;
+   109→  };
+   110→  last_signal_at: string | null;
+   111→  timestamp?: string;
+   112→}
+   113→
+   114→export interface DeepHealth {
+   115→  status: "ok" | "degraded";
+   116→  version: string;
+   117→  time: string;
+   118→  runtime: string;
+   119→  checks: {
+   120→    supabase: {
+   121→      configured: boolean;
+   122→      connected: boolean;
+   123→      latency_ms: number | null;
+   124→      error: string | null;
+   125→    };
+   126→    prices: {
+   127→      ok: boolean;
+   128→      source: string;
+   129→      btc_price: number | null;
+   130→      error: string | null;
+   131→    };
+   132→    github: {
+   133→      configured: boolean;
+   134→      hint: string | null;
+   135→    };
+   136→  };
+   137→}
+   138→
+   139→// ====== Supabase client (singleton) ======
+   140→
+   141→let _client: SupabaseClient | null = null;
+   142→
+   143→function getSupabase(): SupabaseClient | null {
+   144→  if (_client) return _client;
+   145→
+   146→  const url = process.env.SUPABASE_URL?.trim();
+   147→  // Support both new (sb_publishable_/sb_secret_) and legacy (eyJ...) key formats
+   148→  const key =
+   149→    process.env.SUPABASE_SERVICE_KEY?.trim() ||
+   150→    process.env.SUPABASE_ANON_KEY?.trim();
+   151→
+   152→  if (!url || !key) {
+   153→    return null;
+   154→  }
+   155→
+   156→  try {
+   157→    _client = createClient(url, key, {
+   158→      auth: { persistSession: false },
+   159→    });
+   160→    return _client;
+   161→  } catch (err) {
+   162→    console.error("[scanner-data] Supabase init failed:", err);
+   163→    return null;
+   164→  }
+   165→}
+   166→
+   167→export function isSupabaseConfigured(): boolean {
+   168→  const url = process.env.SUPABASE_URL?.trim();
+   169→  const key =
+   170→    process.env.SUPABASE_SERVICE_KEY?.trim() ||
+   171→    process.env.SUPABASE_ANON_KEY?.trim();
+   172→  return Boolean(url && key);
+   173→}
+   174→
+   175→export function isGithubConfigured(): boolean {
+   176→  return Boolean(process.env.GITHUB_TOKEN?.trim());
+   177→}
+   178→
+   179→// ====== Helpers ======
+   180→
+   181→function parseReasons(v: unknown): string[] | null {
+   182→  if (!v) return null;
+   183→  if (Array.isArray(v)) return v as string[];
+   184→  if (typeof v === "string") {
+   185→    try {
+   186→      const parsed = JSON.parse(v);
+   187→      if (Array.isArray(parsed)) return parsed;
+   188→      return [parsed];
+   189→    } catch {
+   190→      return v
+   191→        .replace(/\|/g, "\n")
+   192→        .split(/\r?\n/)
+   193→        .map((s) => s.trim())
+   194→        .filter(Boolean);
+   195→    }
+   196→  }
+   197→  return null;
+   198→}
+   199→
+   200→function toIso(v: unknown): string {
+   201→  if (!v) return "";
+   202→  if (typeof v === "string") return v;
+   203→  try {
+   204→    // Supabase returns ISO strings for timestamptz
+   205→    return String(v);
+   206→  } catch {
+   207→    return "";
+   208→  }
+   209→}
+   210→
+   211→function formatSignalRow(row: Record<string, unknown>): SignalRow {
+   212→  return {
+   213→    id: Number(row.id ?? 0),
+   214→    symbol: String(row.symbol ?? ""),
+   215→    direction: String(row.direction ?? "NEUTRAL"),
+   216→    entry_price: (row.entry_price as number) ?? null,
+   217→    stop_loss: (row.stop_loss as number) ?? null,
+   218→    target_1: (row.target_1 as number) ?? null,
+   219→    target_2: (row.target_2 as number) ?? null,
+   220→    target_3: (row.target_3 as number) ?? null,
+   221→    risk_reward: (row.risk_reward as number) ?? null,
+   222→    confidence: (row.confidence as number) ?? null,
+   223→    signal_strength: (row.signal_strength as string) ?? null,
+   224→    long_score: (row.long_score as number) ?? null,
+   225→    short_score: (row.short_score as number) ?? null,
+   226→    rsi_1h: (row.rsi_1h as number) ?? null,
+   227→    rsi_4h: (row.rsi_4h as number) ?? null,
+   228→    reasons_pro: parseReasons(row.reasons_pro),
+   229→    reasons_con: parseReasons(row.reasons_con),
+   230→    brain_reasoning: (row.brain_reasoning as string) ?? null,
+   231→    status: String(row.status ?? "ACTIVE"),
+   232→    result: (row.result as string) ?? null,
+   233→    return_pct: (row.return_pct as number) ?? null,
+   234→    created_at: toIso(row.created_at),
+   235→    settled_at: row.settled_at ? toIso(row.settled_at) : null,
+   236→  };
+   237→}
+   238→
+   239→function formatNewsRow(row: Record<string, unknown>): NewsRow {
+   240→  return {
+   241→    id: Number(row.id ?? 0),
+   242→    title: String(row.title ?? ""),
+   243→    title_fa: (row.title_fa as string) ?? null,
+   244→    source: (row.source as string) ?? null,
+   245→    link: (row.link as string) ?? null,
+   246→    direction: (row.direction as string) ?? null,
+   247→    impact: (row.impact as string) ?? null,
+   248→    sentiment: (row.sentiment as string) ?? null,
+   249→    keywords: parseReasons(row.keywords),
+   250→    published_at: row.published_at ? toIso(row.published_at) : null,
+   251→    created_at: toIso(row.created_at),
+   252→  };
+   253→}
+   254→
+   255→// ====== Live prices (multi-source with fallbacks) ======
+   256→//
+   257→// Why not api.binance.com directly? Cloudflare Workers egress IPs are
+   258→// frequently blocked by Binance (HTTP 451), which made every price show
+   259→// as $0.000000 on the deployed dashboard. data-api.binance.vision is
+   260→// Binance's dedicated public market-data mirror and accepts these requests.
+   261→
+   262→interface Ticker {
+   263→  price: number;
+   264→  change24h: number | null; // percent
+   265→  quoteVolume: number | null;
+   266→  source: string;
+   267→}
+   268→
+   269→const BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"];
+   270→
+   271→// Simple in-process cache so dashboard bursts do not hammer upstream APIs.
+   272→// (A single Worker isolate reuses this; misses simply fetch again.)
+   273→const tickerCache = new Map<string, { at: number; data: Ticker | null }>();
+   274→const TICKER_TTL_MS = 10_000;
+   275→
+   276→// CoinGecko ids for the majors (fallback when both Binance mirrors fail).
+   277→const COINGECKO_IDS: Record<string, string> = {
+   278→  BTC: "bitcoin",
+   279→  ETH: "ethereum",
+   280→  BNB: "binancecoin",
+   281→  SOL: "solana",
+   282→  XRP: "ripple",
+   283→  ADA: "cardano",
+   284→  DOGE: "dogecoin",
+   285→  AVAX: "avalanche-2",
+   286→  DOT: "polkadot",
+   287→  LINK: "chainlink",
+   288→  TRX: "tron",
+   289→  TON: "the-open-network",
+   290→  ONDO: "ondo-finance",
+   291→  FET: "artificial-superintelligence-alliance",
+   292→  XLM: "stellar",
+   293→};
+   294→
+   295→async function fetchWithTimeout(url: string, ms = 8000): Promise<Response | null> {
+   296→  try {
+   297→    const controller = new AbortController();
+   298→    const t = setTimeout(() => controller.abort(), ms);
+   299→    const res = await fetch(url, {
+   300→      signal: controller.signal,
+   301→      cache: "no-store",
+   302→      headers: { Accept: "application/json" },
+   303→    });
+   304→    clearTimeout(t);
+   305→    return res;
+   306→  } catch (err) {
+   307→    console.error("[scanner-data] fetch failed:", url, err instanceof Error ? err.message : err);
+   308→    return null;
+   309→  }
+   310→}
+   311→
+   312→async function fetchBinanceTicker(binSymbol: string): Promise<Ticker | null> {
+   313→  for (const host of BINANCE_HOSTS) {
+   314→    const res = await fetchWithTimeout(
+   315→      `${host}/api/v3/ticker/24hr?symbol=${encodeURIComponent(binSymbol)}`,
+   316→    );
+   317→    if (!res) {
+   318→      console.error("[scanner-data] binance fetch-failed:", host);
+   319→      continue;
+   320→    }
+   321→    if (!res.ok) {
+   322→      console.error("[scanner-data] binance status:", res.status, host);
+   323→      continue;
+   324→    }
+   325→    try {
+   326→      const j = (await res.json()) as {
+   327→        lastPrice?: string;
+   328→        priceChangePercent?: string;
+   329→        quoteVolume?: string;
+   330→      };
+   331→      const price = parseFloat(j.lastPrice ?? "");
+   332→      if (!Number.isFinite(price) || price <= 0) continue;
+   333→      const changeRaw = parseFloat(j.priceChangePercent ?? "");
+   334→      const volRaw = parseFloat(j.quoteVolume ?? "");
+   335→      return {
+   336→        price,
+   337→        change24h: Number.isFinite(changeRaw) ? changeRaw : null,
+   338→        quoteVolume: Number.isFinite(volRaw) ? volRaw : null,
+   339→        source: host.includes("binance.vision") ? "binance.vision" : "binance",
+   340→      };
+   341→    } catch {
+   342→      continue;
+   343→    }
+   344→  }
+   345→  return null;
+   346→}
+   347→
+   348→// Bybit spot ticker — same exchange the scanner uses, so prices stay
+   349→// consistent between the scanner pipeline and the dashboard.
+   350→async function fetchBybitTicker(binSymbol: string): Promise<Ticker | null> {
+   351→  const res = await fetchWithTimeout(
+   352→    `https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(binSymbol)}`,
+   353→  );
+   354→  if (!res) {
+   355→    console.error("[scanner-data] bybit fetch-failed");
+   356→    return null;
+   357→  }
+   358→  if (!res.ok) {
+   359→    console.error("[scanner-data] bybit status:", res.status);
+   360→    return null;
+   361→  }
+   362→  try {
+   363→    const j = (await res.json()) as {
+   364→      retCode?: number;
+   365→      result?: {
+   366→        list?: Array<{ lastPrice?: string; price24hPcnt?: string; turnover24h?: string }>;
+   367→      };
+   368→    };
+   369→    const row = j.result?.list?.[0];
+   370→    const price = parseFloat(row?.lastPrice ?? "");
+   371→    if (j.retCode !== 0 || !Number.isFinite(price) || price <= 0) return null;
+   372→    const pctRaw = parseFloat(row?.price24hPcnt ?? "");
+   373→    const volRaw = parseFloat(row?.turnover24h ?? "");
+   374→    return {
+   375→      price,
+   376→      // Bybit reports the 24h change as a fraction (0.0123 = +1.23%)
+   377→      change24h: Number.isFinite(pctRaw) ? pctRaw * 100 : null,
+   378→      quoteVolume: Number.isFinite(volRaw) ? volRaw : null,
+   379→      source: "bybit",
+   380→    };
+   381→  } catch {
+   382→    return null;
+   383→  }
+   384→}
+   385→
+   386→// Coinbase public stats (USD pairs). Second-line fallback for the majors.
+   387→async function fetchCoinbaseTicker(binSymbol: string): Promise<Ticker | null> {
+   388→  const m = binSymbol.match(/^([A-Z0-9]+)USDT?$/);
+   389→  if (!m) return null;
+   390→  const base = m[1];
+   391→  const res = await fetchWithTimeout(
+   392→    `https://api.exchange.coinbase.com/products/${encodeURIComponent(base)}-USD/stats`,
+   393→  );
+   394→  if (!res) {
+   395→    console.error("[scanner-data] coinbase fetch-failed");
+   396→    return null;
+   397→  }
+   398→  if (!res.ok) {
+   399→    console.error("[scanner-data] coinbase status:", res.status);
+   400→    return null;
+   401→  }
+   402→  try {
+   403→    const j = (await res.json()) as { open?: string; last?: string };
+   404→    const last = parseFloat(j.last ?? "");
+   405→    const open = parseFloat(j.open ?? "");
+   406→    if (!Number.isFinite(last) || last <= 0) return null;
+   407→    const change =
+   408→      Number.isFinite(last) && Number.isFinite(open) && open > 0
+   409→        ? ((last - open) / open) * 100
+   410→        : null;
+   411→    return { price: last, change24h: change, quoteVolume: null, source: "coinbase" };
+   412→  } catch {
+   413→    return null;
+   414→  }
+   415→}
+   416→
+   417→async function fetchCoingeckoTicker(base: string): Promise<Ticker | null> {
+   418→  const id = COINGECKO_IDS[base.toUpperCase()];
+   419→  if (!id) return null;
+   420→  const res = await fetchWithTimeout(
+   421→    `https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd&include_24hr_change=true`,
+   422→  );
+   423→  if (!res) {
+   424→    console.error("[scanner-data] coingecko fetch-failed");
+   425→    return null;
+   426→  }
+   427→  if (!res.ok) {
+   428→    console.error("[scanner-data] coingecko status:", res.status);
+   429→    return null;
+   430→  }
+   431→  try {
+   432→    const j = (await res.json()) as Record<string, { usd?: number; usd_24h_change?: number }>;
+   433→    const entry = j[id];
+   434→    const price = entry?.usd;
+   435→    if (!Number.isFinite(price)) return null;
+   436→    return {
+   437→      price: price as number,
+   438→      change24h: Number.isFinite(entry?.usd_24h_change) ? (entry?.usd_24h_change as number) : null,
+   439→      quoteVolume: null,
+   440→      source: "coingecko",
+   441→    };
+   442→  } catch {
+   443→    return null;
+   444→  }
+   445→}
+   446→
+   447→async function getTicker(symbol: string): Promise<Ticker | null> {
+   448→  const key = symbol.toUpperCase();
+   449→  const cached = tickerCache.get(key);
+   450→  const now = Date.now();
+   451→  if (cached && now - cached.at < TICKER_TTL_MS) {
+   452→    return cached.data;
+   453→  }
+   454→
+   455→  const binSymbol = key.replace("/", "").toUpperCase();
+   456→  const base = key.split("/")[0];
+   457→
+   458→  let data: Ticker | null = await fetchBinanceTicker(binSymbol);
+   459→  if (!data) {
+   460→    data = await fetchBybitTicker(binSymbol);
+   461→  }
+   462→  if (!data) {
+   463→    data = await fetchCoinbaseTicker(binSymbol);
+   464→  }
+   465→  if (!data) {
+   466→    data = await fetchCoingeckoTicker(base);
+   467→  }
+   468→
+   469→  tickerCache.set(key, { at: now, data });
+   470→  // Opportunistic cache cleanup
+   471→  if (tickerCache.size > 500) {
+   472→    for (const [k, v] of tickerCache) {
+   473→      if (now - v.at > TICKER_TTL_MS * 10) tickerCache.delete(k);
+   474→    }
+   475→  }
+   476→  return data;
+   477→}
+   478→
+   479→// ====== API ======
+   480→
+   481→export const scannerData = {
+   482→  health: async () => ({
+   483→    status: "ok",
+   484→    version: "2.1.0",
+   485→    time: new Date().toISOString(),
+   486→  }),
+   487→
+   488→  /** Deep health check used by the dashboard System Monitoring panel. */
+   489→  deepHealth: async (): Promise<DeepHealth> => {
+   490→    const time = new Date().toISOString();
+   491→    const runtime =
+   492→      typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== "undefined"
+   493→        ? "cloudflare-workers"
+   494→        : "node";
+   495→
+   496→    // Supabase check
+   497→    const supabase: DeepHealth["checks"]["supabase"] = {
+   498→      configured: isSupabaseConfigured(),
+   499→      connected: false,
+   500→      latency_ms: null,
+   501→      error: null,
+   502→    };
+   503→    if (supabase.configured) {
+   504→      const sb = getSupabase();
+   505→      const t0 = Date.now();
+   506→      try {
+   507→        const { error } = await sb!
+   508→          .from("signals")
+   509→          .select("id", { count: "exact", head: true });
+   510→        supabase.latency_ms = Date.now() - t0;
+   511→        if (error) {
+   512→          supabase.error = error.message;
+   513→        } else {
+   514→          supabase.connected = true;
+   515→        }
+   516→      } catch (err) {
+   517→        supabase.latency_ms = Date.now() - t0;
+   518→        supabase.error = err instanceof Error ? err.message : "unknown error";
+   519→      }
+   520→    } else {
+   521→      supabase.error = "SUPABASE_URL / SUPABASE_SERVICE_KEY not configured on the Worker";
+   522→    }
+   523→
+   524→    // Price feed check (BTC is the cheapest probe)
+   525→    const probe = await getTicker("BTCUSDT");
+   526→    const prices = {
+   527→      ok: probe !== null,
+   528→      source: probe?.source ?? "none",
+   529→      btc_price: probe?.price ?? null,
+   530→      error: probe ? null : "All price sources unreachable from this runtime",
+   531→    };
+   532→
+   533→    // GitHub token (config presence only; dispatch is validated on use)
+   534→    const github = {
+   535→      configured: isGithubConfigured(),
+   536→      hint: isGithubConfigured()
+   537→        ? null
+   538→        : "Add GITHUB_TOKEN secret on the Worker (PAT with repo + workflow scopes) to enable Run Scan",
+   539→    };
+   540→
+   541→    const status: DeepHealth["status"] =
+   542→      supabase.connected && prices.ok ? "ok" : "degraded";
+   543→
+   544→    return {
+   545→      status,
+   546→      version: "2.1.0",
+   547→      time,
+   548→      runtime,
+   549→      checks: { supabase, prices, github },
+   550→    };
+   551→  },
+   552→
+   553→  marketOverview: async (): Promise<MarketOverviewData> => {
+   554→    const [btc, eth] = await Promise.all([
+   555→      getTicker("BTCUSDT"),
+   556→      getTicker("ETHUSDT"),
+   557→    ]);
+   558→
+   559→    let btcFunding: number | null = null;
+   560→    let btcOi: number | null = null;
+   561→    let longRatio: number | null = null;
+   562→    let shortRatio: number | null = null;
+   563→
+   564→    const sb = getSupabase();
+   565→    if (sb) {
+   566→      try {
+   567→        const { data } = await sb
+   568→          .from("derivatives")
+   569→          .select("*")
+   570→          .ilike("symbol", "BTC%")
+   571→          .order("created_at", { ascending: false })
+   572→          .limit(1)
+   573→          .single();
+   574→        if (data) {
+   575→          if (typeof data.funding_rate === "number") btcFunding = data.funding_rate;
+   576→          if (typeof data.oi_value === "number") btcOi = data.oi_value;
+   577→          if (typeof data.long_ratio === "number") longRatio = data.long_ratio;
+   578→          if (typeof data.short_ratio === "number") shortRatio = data.short_ratio;
+   579→        }
+   580→      } catch {
+   581→        /* honest nulls */
+   582→      }
+   583→    }
+   584→
+   585→    return {
+   586→      btc_price: btc ? btc.price : null,
+   587→      btc_change_24h: btc ? btc.change24h : null,
+   588→      eth_price: eth ? eth.price : null,
+   589→      eth_change_24h: eth ? eth.change24h : null,
+   590→      btc_funding: btcFunding,
+   591→      btc_oi: btcOi,
+   592→      btc_ls_ratio: { long: longRatio, short: shortRatio },
+   593→      price_source: btc?.source ?? eth?.source ?? "none",
+   594→      timestamp: new Date().toISOString(),
+   595→    };
+   596→  },
+   597→
+   598→  coins: async (): Promise<{ coins: CoinListRow[]; count: number }> => {
+   599→    const sb = getSupabase();
+   600→    if (!sb) {
+   601→      return { coins: [], count: 0 };
+   602→    }
+   603→
+   604→    // Get the latest signal per symbol
+   605→    const { data, error } = await sb
+   606→      .from("signals")
+   607→      .select("*")
+   608→      .order("created_at", { ascending: false })
+   609→      .limit(200);
+   610→
+   611→    if (error || !data) {
+   612→      if (error) console.error("[scanner-data] coins query error:", error.message);
+   613→      return { coins: [], count: 0 };
+   614→    }
+   615→
+   616→    // Dedupe by symbol (keep the latest)
+   617→    const seen = new Set<string>();
+   618→    const coins: CoinListRow[] = [];
+   619→    for (const row of data) {
+   620→      const formatted = formatSignalRow(row as Record<string, unknown>);
+   621→      if (!seen.has(formatted.symbol)) {
+   622→        seen.add(formatted.symbol);
+   623→        coins.push(formatted);
+   624→      }
+   625→    }
+   626→
+   627→    // Enrich top 30 with live prices
+   628→    const top = coins.slice(0, 30);
+   629→    await Promise.all(
+   630→      top.map(async (c) => {
+   631→        const t = await getTicker(c.symbol).catch(() => null);
+   632→        if (t) {
+   633→          c.price = t.price;
+   634→          c.change_24h = t.change24h;
+   635→          c.volume_24h = t.quoteVolume;
+   636→        } else {
+   637→          c.price = null;
+   638→          c.change_24h = null;
+   639→          c.volume_24h = null;
+   640→        }
+   641→      }),
+   642→    );
+   643→
+   644→    return { coins, count: coins.length };
+   645→  },
+   646→
+   647→  coinAnalysis: async (symbol: string): Promise<CoinAnalysisData> => {
+   648→    const sym = symbol.toUpperCase();
+   649→    const fullSymbol = sym.includes("/") ? sym : `${sym}/USDT`;
+   650→    const base = sym.split("/")[0];
+   651→
+   652→    const ticker = await getTicker(fullSymbol);
+   653→    const price = ticker ? ticker.price : null;
+   654→
+   655→    let row: Record<string, unknown> | null = null;
+   656→    let deriv: Record<string, unknown> | null = null;
+   657→
+   658→    const sb = getSupabase();
+   659→    if (sb) {
+   660→      try {
+   661→        const sigRes = await sb
+   662→          .from("signals")
+   663→          .select("*")
+   664→          .or(`symbol.eq.${fullSymbol},symbol.ilike.${base}/%`)
+   665→          .order("created_at", { ascending: false })
+   666→          .limit(1)
+   667→          .maybeSingle();
+   668→        if (sigRes.data) row = sigRes.data as Record<string, unknown>;
+   669→
+   670→        const derivRes = await sb
+   671→          .from("derivatives")
+   672→          .select("*")
+   673→          .ilike("symbol", `${base}%`)
+   674→          .order("created_at", { ascending: false })
+   675→          .limit(1)
+   676→          .maybeSingle();
+   677→        if (derivRes.data) deriv = derivRes.data as Record<string, unknown>;
+   678→      } catch {
+   679→        /* honest nulls */
+   680→      }
+   681→    }
+   682→
+   683→    const rsi1 = (row?.rsi_1h as number) ?? null;
+   684→    const rsi4 = (row?.rsi_4h as number) ?? null;
+   685→    const direction = (row?.direction as string) ?? null;
+   686→    const confidence = (row?.confidence as number) ?? null;
+   687→
+   688→    // Trend labels are derived ONLY from stored RSI values. If RSI is not
+   689→    // stored for a timeframe we honestly report null instead of guessing.
+   690→    const trend = (rsi: number | null): string | null => {
+   691→      if (rsi == null || !Number.isFinite(rsi)) return null;
+   692→      if (rsi > 55) return "BULLISH";
+   693→      if (rsi < 45) return "BEARISH";
+   694→      return "NEUTRAL";
+   695→    };
+   696→
+   697→    const num = (v: unknown): number | null =>
+   698→      typeof v === "number" && Number.isFinite(v) ? v : null;
+   699→
+   700→    return {
+   701→      symbol: fullSymbol,
+   702→      price,
+   703→      price_source: ticker?.source ?? "none",
+   704→      rsi_1h: rsi1,
+   705→      rsi_4h: rsi4,
+   706→      // The scanner does not persist ADX/ATR to Supabase; report them as
+   707→      // unavailable instead of inventing values.
+   708→      adx: null,
+   709→      atr: null,
+   710→      trend_1h: trend(rsi1),
+   711→      trend_4h: trend(rsi4),
+   712→      smc: {
+   713→        direction: direction ? direction.toUpperCase() : null,
+   714→        score: num(confidence) === null ? null : Math.round((confidence as number) * 100),
+   715→        structure: null,
+   716→      },
+   717→      derivatives: {
+   718→        oi: num(deriv?.oi_value),
+   719→        oi_change: num(deriv?.oi_change_pct),
+   720→        funding: num(deriv?.funding_rate),
+   721→        long_ratio: num(deriv?.long_ratio),
+   722→        short_ratio: num(deriv?.short_ratio),
+   723→        liquidations_long: num(deriv?.long_liquidations),
+   724→        liquidations_short: num(deriv?.short_liquidations),
+   725→      },
+   726→      last_signal_at: row ? toIso(row.created_at) : null,
+   727→      timestamp: new Date().toISOString(),
+   728→    };
+   729→  },
+   730→
+   731→  signals: async (limit = 20): Promise<SignalRow[]> => {
+   732→    const sb = getSupabase();
+   733→    if (!sb) return [];
+   734→
+   735→    const { data, error } = await sb
+   736→      .from("signals")
+   737→      .select("*")
+   738→      .order("created_at", { ascending: false })
+   739→      .limit(limit);
+   740→
+   741→    if (error || !data) {
+   742→      if (error) console.error("[scanner-data] signals query error:", error.message);
+   743→      return [];
+   744→    }
+   745→    return data.map((row) => formatSignalRow(row as Record<string, unknown>));
+   746→  },
+   747→
+   748→  activeSignals: async (): Promise<SignalRow[]> => {
+   749→    const sb = getSupabase();
+   750→    if (!sb) return [];
+   751→
+   752→    const { data, error } = await sb
+   753→      .from("signals")
+   754→      .select("*")
+   755→      .eq("status", "ACTIVE")
+   756→      .order("created_at", { ascending: false });
+   757→
+   758→    if (error || !data) {
+   759→      if (error) console.error("[scanner-data] activeSignals query error:", error.message);
+   760→      return [];
+   761→    }
+   762→    return data.map((row) => formatSignalRow(row as Record<string, unknown>));
+   763→  },
+   764→
+   765→  signalBySymbol: async (symbol: string): Promise<SignalRow | null> => {
+   766→    const sb = getSupabase();
+   767→    if (!sb) return null;
+   768→
+   769→    const sym = symbol.toUpperCase();
+   770→    const { data } = await sb
+   771→      .from("signals")
+   772→      .select("*")
+   773→      .eq("symbol", sym)
+   774→      .order("created_at", { ascending: false })
+   775→      .limit(1)
+   776→      .maybeSingle();
+   777→
+   778→    if (!data) return null;
+   779→    return formatSignalRow(data as Record<string, unknown>);
+   780→  },
+   781→
+   782→  news: async (limit = 20): Promise<NewsRow[]> => {
+   783→    const sb = getSupabase();
+   784→    if (!sb) return [];
+   785→
+   786→    const { data, error } = await sb
+   787→      .from("news")
+   788→      .select("*")
+   789→      .order("created_at", { ascending: false })
+   790→      .limit(limit);
+   791→
+   792→    if (error || !data) {
+   793→      if (error) console.error("[scanner-data] news query error:", error.message);
+   794→      return [];
+   795→    }
+   796→    return data.map((row) => formatNewsRow(row as Record<string, unknown>));
+   797→  },
+   798→
+   799→  performance: async (): Promise<PerformanceData> => {
+   800→    const empty: PerformanceData = {
+   801→      total_signals: 0,
+   802→      wins: 0,
+   803→      losses: 0,
+   804→      win_rate: 0,
+   805→      avg_win: 0,
+   806→      avg_loss: 0,
+   807→      profit_factor: 0,
+   808→      max_drawdown: 0,
+   809→    };
+   810→
+   811→    const sb = getSupabase();
+   812→    if (!sb) return empty;
+   813→
+   814→    const { data, error } = await sb
+   815→      .from("signals")
+   816→      .select("result,return_pct,status")
+   817→      .not("result", "is", null);
+   818→
+   819→    if (error || !data) {
+   820→      if (error) console.error("[scanner-data] performance query error:", error.message);
+   821→      return empty;
+   822→    }
+   823→
+   824→    const filtered = data.filter((d) => d.result !== null);
+   825→    const total = filtered.length;
+   826→    const wins = filtered.filter((d) => d.result === "WIN").length;
+   827→    const losses = filtered.filter((d) => d.result === "LOSS").length;
+   828→    const settled = wins + losses;
+   829→    const winRate = settled > 0 ? wins / settled : 0;
+   830→    const winReturns = filtered
+   831→      .filter((d) => d.result === "WIN")
+   832→      .map((d) => d.return_pct ?? 0);
+   833→    const lossReturns = filtered
+   834→      .filter((d) => d.result === "LOSS")
+   835→      .map((d) => Math.abs(d.return_pct ?? 0));
+   836→    const avgWin = winReturns.length > 0 ? winReturns.reduce((a, b) => a + b, 0) / winReturns.length : 0;
+   837→    const avgLossAbs = lossReturns.length > 0 ? lossReturns.reduce((a, b) => a + b, 0) / lossReturns.length : 0;
+   838→    const profitFactor =
+   839→      avgLossAbs > 0 && losses > 0
+   840→        ? (avgWin * wins) / (avgLossAbs * losses)
+   841→        : wins > 0
+   842→          ? 999
+   843→          : 0;
+   844→
+   845→    return {
+   846→      total_signals: total,
+   847→      wins,
+   848→      losses,
+   849→      win_rate: winRate,
+   850→      avg_win: avgWin,
+   851→      avg_loss: -avgLossAbs,
+   852→      profit_factor: profitFactor,
+   853→      max_drawdown: 0,
+   854→    };
+   855→  },
+   856→};
+   857→

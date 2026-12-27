@@ -45,10 +45,14 @@ export function NewsCard({ item }: { item: NewsItem }) {
   const DirIcon = dirMeta.icon;
   const keywords = parseListField(item.keywords);
 
-  const Wrapper = item.link ? "a" : "div";
-  const wrapperProps = item.link
+  // Without a link the card is plain content: non-interactive (no hover
+  // state, no pointer cursor, no title color shift). With a link it keeps
+  // the clickable look.
+  const hasLink = typeof item.link === "string" && item.link.length > 0;
+  const Wrapper = (hasLink ? "a" : "div") as "a" | "div";
+  const wrapperProps = hasLink
     ? {
-        href: item.link,
+        href: item.link as string,
         target: "_blank" as const,
         rel: "noopener noreferrer" as const,
       }
@@ -58,8 +62,8 @@ export function NewsCard({ item }: { item: NewsItem }) {
     <Wrapper
       {...wrapperProps}
       className={cn(
-        "group flex flex-col gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:bg-accent/40",
-        item.link && "cursor-pointer",
+        "group flex flex-col gap-3 rounded-lg border border-border bg-card p-4 transition-colors",
+        hasLink && "cursor-pointer hover:bg-accent/40",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -87,7 +91,12 @@ export function NewsCard({ item }: { item: NewsItem }) {
       </div>
 
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold leading-snug text-foreground group-hover:text-primary">
+        <h3
+          className={cn(
+            "text-sm font-semibold leading-snug text-foreground",
+            hasLink && "group-hover:text-primary",
+          )}
+        >
           {item.title}
         </h3>
         {item.title_fa && (

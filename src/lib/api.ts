@@ -91,6 +91,9 @@ export interface HealthCheck {
   };
 }
 
+/** Status filter accepted by GET /api/v1/signals?status= */
+export type SignalStatus = "ACTIVE" | "SETTLED" | "EXPIRED" | "ALL";
+
 export const api = {
   health: () => fetchJson<HealthCheck>("/health"),
 
@@ -101,10 +104,16 @@ export const api = {
   coinAnalysis: (symbol: string) =>
     fetchJson<CoinAnalysis>(`/coins/${encodeURIComponent(symbol)}/analysis`),
 
-  signals: (limit = 20) =>
-    fetchJson<SignalsResponse>(`/signals?limit=${limit}`),
+  signals: (limit = 20, status?: SignalStatus) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (status) params.set("status", status);
+    return fetchJson<SignalsResponse>(`/signals?${params.toString()}`);
+  },
 
-  activeSignals: () => fetchJson<SignalsResponse>("/signals/active"),
+  activeSignals: (limit?: number) =>
+    limit != null
+      ? fetchJson<SignalsResponse>(`/signals/active?limit=${limit}`)
+      : fetchJson<SignalsResponse>("/signals/active"),
 
   news: (limit = 20) => fetchJson<NewsResponse>(`/news?limit=${limit}`),
 

@@ -1,0 +1,767 @@
+     1→"""
+     2→ماژول ارسال گزارش به تلگرام
+     3→Telegram Sender Module
+     4→- ارسال فایل PDF و Excel به کانال یا چت تلگرام
+     5→- ارسال پیمت خلاصه با امار و برترین سیگنال‌ها
+     6→"""
+     7→import os
+     8→import requests
+     9→import logging
+    10→from typing import Optional, Dict, List
+    11→from datetime import datetime
+    12→import config
+    13→
+    14→logger = logging.getLogger(__name__)
+    15→
+    16→
+    17→class TelegramSender:
+    18→    """ارسال گزارش به تلگرام"""
+    19→
+    20→    def __init__(self, bot_token: str = None, chat_id: str = None):
+    21→        self.bot_token = bot_token or config.TELEGRAM_BOT_TOKEN
+    22→        self.chat_id = chat_id or config.TELEGRAM_CHAT_ID
+    23→        self.api_base = f'https://api.telegram.org/bot{self.bot_token}'
+    24→
+    25→    def is_configured(self) -> bool:
+    26→        """بررسی اینکه آیا تلگرام پیکربندی شده است"""
+    27→        return bool(self.bot_token and self.chat_id)
+    28→
+    29→    # ----------------- ارسال پیام متنی -----------------
+    30→    def send_message(self, text: str, parse_mode: str = 'HTML') -> bool:
+    31→        """
+    32→        ارسال پیام متنی به تلگرام
+    33→        """
+    34→        if not self.is_configured():
+    35→            logger.warning("تلگرام پیکربندی نشده. TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID را تنظیم کنید.")
+    36→            return False
+    37→
+    38→        try:
+    39→            # تلگرام محدودیت 4096 کاراکتر دارد
+    40→            if len(text) > 4000:
+    41→                # تقسیم به چند پیام
+    42→                chunks = self._split_text(text, 4000)
+    43→                for chunk in chunks:
+    44→                    self._send_single_message(chunk, parse_mode)
+    45→                return True
+    46→            else:
+    47→                return self._send_single_message(text, parse_mode)
+    48→        except Exception as e:
+    49→            logger.error(f"خطا در ارسال پیام تلگرام: {e}")
+    50→            return False
+    51→
+    52→    def _send_single_message(self, text: str, parse_mode: str) -> bool:
+    53→        """ارسال یک پیام واحد"""
+    54→        try:
+    55→            url = f'{self.api_base}/sendMessage'
+    56→            payload = {
+    57→                'chat_id': self.chat_id,
+    58→                'text': text,
+    59→                'parse_mode': parse_mode,
+    60→                'disable_web_page_preview': True,
+    61→            }
+    62→            resp = requests.post(url, json=payload, timeout=30)
+    63→            if resp.status_code == 200:
+    64→                return True
+    65→            else:
+    66→                logger.error(f"خطای تلگرام {resp.status_code}: {resp.text[:200]}")
+    67→                return False
+    68→        except Exception as e:
+    69→            logger.error(f"خطا در ارسال: {e}")
+    70→            return False
+    71→
+    72→    # ----------------- ارسال فایل -----------------
+    73→    def send_document(self, file_path: str, caption: str = '') -> bool:
+    74→        """
+    75→        ارسال فایل (PDF/Excel) به تلگرام
+    76→        """
+    77→        if not self.is_configured():
+    78→            logger.warning("تلگرام پیکربندی نشده.")
+    79→            return False
+    80→
+    81→        if not os.path.exists(file_path):
+    82→            logger.error(f"فایل یافت نشد: {file_path}")
+    83→            return False
+    84→
+    85→        try:
+    86→            url = f'{self.api_base}/sendDocument'
+    87→            with open(file_path, 'rb') as f:
+    88→                files = {'document': f}
+    89→                data = {
+    90→                    'chat_id': self.chat_id,
+    91→                    'caption': caption[:1024] if caption else '',  # محدودیت caption
+    92→                }
+    93→                resp = requests.post(url, files=files, data=data, timeout=120)
+    94→
+    95→            if resp.status_code == 200:
+    96→                logger.info(f"فایل ارسال شد: {file_path}")
+    97→                return True
+    98→            else:
+    99→                logger.error(f"خطای ارسال فایل {resp.status_code}: {resp.text[:200]}")
+   100→                return False
+   101→        except Exception as e:
+   102→            logger.error(f"خطا در ارسال فایل: {e}")
+   103→            return False
+   104→
+   105→    # ----------------- ارسال گزارش Multi-Agent -----------------
+   106→    def send_multi_agent_report(self, decisions: list, scan_summary: Dict, event_guidance: Dict = None) -> bool:
+   107→        """ارسال واچ‌لیست - فرمت تمیز"""
+   108→        if not self.is_configured():
+   109→            return False
+   110→
+   111→        success = True
+   112→
+   113→        # 1. هشدار رویداد
+   114→        if event_guidance and event_guidance.get('has_events'):
+   115→            event_msg = self._build_event_message(event_guidance)
+   116→            if event_msg:
+   117→                self.send_message(event_msg)
+   118→
+   119→        # 2. پیام اصلی واچ‌لیست
+   120→        msg = self._build_multi_agent_message(decisions, scan_summary, event_guidance)
+   121→        if not self.send_message(msg):
+   122→            success = False
+   123→
+   124→        return success
+   125→
+   126→    # ----------------- ساخت پیام Multi-Agent -----------------
+   127→    @staticmethod
+   128→    def _build_multi_agent_message(decisions: list, scan_summary: Dict, event_guidance: Dict = None) -> str:
+   129→        """ساخت پیام واچ‌لیست - فرمت تمیز و قابل اقدام"""
+   130→        now = config.tehran_now()
+   131→        from core.data_models import Decision
+   132→
+   133→        longs = [d for d in decisions if d.decision == Decision.LONG]
+   134→        shorts = [d for d in decisions if d.decision == Decision.SHORT]
+   135→        waits = [d for d in decisions if d.decision == Decision.WAIT]
+   136→        rejects = [d for d in decisions if d.decision == Decision.NO_TRADE]
+   137→
+   138→        # دسته‌بندی بر اساس اعتماد
+   139→        strong = [d for d in longs + shorts if d.confidence >= 0.70]
+   140→        medium = [d for d in longs + shorts if 0.55 <= d.confidence < 0.70]
+   141→        weak = [d for d in longs + shorts if d.confidence < 0.55]
+   142→
+   143→        msg = []
+   144→        msg.append(f"📊 <b>واچ‌لیست روزانه</b> | {now.strftime('%d %B %Y')}")
+   145→        msg.append(f"🕐 {now.strftime('%H:%M')} (تهران)")
+   146→        msg.append(f"━━━━━━━━━━━━━━━━━━━━")
+   147→
+   148→        # 🔥 سیگنال‌های قوی
+   149→        if strong:
+   150→            msg.append(f"\n🔥 <b>سیگنال‌های قوی</b> (اعتماد ≥ 70%)")
+   151→            for i, d in enumerate(strong[:5], 1):
+   152→                emoji = '🟢' if d.decision == Decision.LONG else '🔴'
+   153→                rr = d.risk_reward if d.risk_reward > 0 else 0
+   154→                msg.append(f"\n{i}. {emoji} <b>{d.symbol}</b> | اعتماد: {d.confidence:.0%} | RR: 1:{rr:.1f}")
+   155→                if d.entry_price > 0:
+   156→                    entry = TelegramSender._fmt_price(d.entry_price)
+   157→                    sl = TelegramSender._fmt_price(d.stop_loss)
+   158→                    tp1 = TelegramSender._fmt_price(d.target_1)
+   159→                    tp2 = TelegramSender._fmt_price(d.target_2)
+   160→                    msg.append(f"   Entry: {entry} | SL: {sl} | TP1: {tp1} | TP2: {tp2}")
+   161→                    # اندازه پوزیشن (1% ریسک)
+   162→                    if d.stop_loss > 0 and d.entry_price > 0:
+   163→                        risk_pct = abs(d.entry_price - d.stop_loss) / d.entry_price * 100
+   164→                        position_size = 1.0 / risk_pct if risk_pct > 0 else 0
+   165→                        msg.append(f"   ریسک: {risk_pct:.1f}% | حجم پیشنهادی: {position_size:.1f}% سرمایه")
+   166→                # دلیل اصلی
+   167→                if d.reasons_pro:
+   168→                    msg.append(f"   دلیل: {d.reasons_pro[0][:80]}")
+   169→                # داده Coinalyze
+   170→                if hasattr(d, 'data') and d.data.get('coinalyze'):
+   171→                    ca = d.data.get('coinalyze', {})
+   172→                    if ca.get('long_ratio', 0) > 0:
+   173→                        msg.append(f"   L/S: {ca['long_ratio']:.0f}/{ca['short_ratio']:.0f} | OI: {ca.get('oi_change_pct', 0):+.1f}% | FR: {ca.get('funding_rate', 0)*100:.4f}%")
+   174→
+   175→        # ⚠ سیگنال‌های متوسط
+   176→        if medium:
+   177→            msg.append(f"\n\n⚠ <b>سیگنال‌های متوسط</b> (55-69%) — با احتیاط")
+   178→            for d in medium[:5]:
+   179→                emoji = '🟢' if d.decision == Decision.LONG else '🔴'
+   180→                rr = d.risk_reward if d.risk_reward > 0 else 0
+   181→                entry = TelegramSender._fmt_price(d.entry_price)
+   182→                msg.append(f"• {emoji} {d.symbol} | {d.confidence:.0%} | RR: 1:{rr:.1f} | Entry: {entry}")
+   183→                if d.reasons_pro:
+   184→                    msg.append(f"  → {d.reasons_pro[0][:60]}")
+   185→
+   186→        # ضعیف‌ها فقط خلاصه
+   187→        if weak:
+   188→            msg.append(f"\n\n📍 <b>سیگنال‌های ضعیف</b> (&lt;55%) — فقط تحت نظر")
+   189→            coins_list = " | ".join(f"{d.symbol} ({d.confidence:.0%})" for d in weak[:5])
+   190→            msg.append(f"  {coins_list}")
+   191→
+   192→        # 📉 جفت‌هایی که بهتر است ورود نکنید
+   193→        if rejects:
+   194→            msg.append(f"\n\n📉 <b>بهتر است ورود نکنید</b> ({len(rejects)} ارز)")
+   195→            reject_list = " | ".join(d.symbol.replace('/USDT', '') for d in rejects[:8])
+   196→            msg.append(f"  {reject_list}")
+   197→
+   198→        # WAIT‌ها
+   199→        if waits:
+   200→            msg.append(f"\n\n🟡 <b>WAIT</b> — تحت نظر ({len(waits)} ارز)")
+   201→            wait_list = " | ".join(d.symbol.replace('/USDT', '') for d in waits[:5])
+   202→            msg.append(f"  {wait_list}")
+   203→
+   204→        # 📌 خلاصه بازار
+   205→        msg.append(f"\n\n{'='*40}")
+   206→        msg.append(f"📌 <b>خلاصه بازار</b>")
+   207→
+   208→        # احساسات کلی
+   209→        total_long = len(longs)
+   210→        total_short = len(shorts)
+   211→        if total_long > total_short:
+   212→            sentiment = 'صعودی ملایم 📈'
+   213→        elif total_short > total_long:
+   214→            sentiment = 'نزولی 📉'
+   215→        else:
+   216→            sentiment = 'خنثی ➡️'
+   217→        msg.append(f"• احساسات: {sentiment} ({total_long}L / {total_short}S)")
+   218→        msg.append(f"• اسکن شده: {scan_summary.get('total_scanned', 0)} کوین")
+   219→        msg.append(f"• مدت: {round(scan_summary.get('duration_sec', 0), 1)}s")
+   220→
+   221→        # رویداد اقتصادی
+   222→        if event_guidance and event_guidance.get('has_events'):
+   223→            risk = event_guidance.get('risk_level', 'low')
+   224→            nearest = event_guidance.get('nearest_event', {})
+   225→            risk_emoji = {'critical': '🚨', 'high': '⚠', 'medium': '📋'}.get(risk, 'ℹ')
+   226→            msg.append(f"• رویداد: {risk_emoji} {nearest.get('name', '')[:40]}")
+   227→
+   228→        # آمار حافظه
+   229→        try:
+   230→            from core.memory_log import MemoryLog
+   231→            mem = MemoryLog()
+   232→            stats = mem.get_stats()
+   233→            if stats['total_decisions'] > 0:
+   234→                msg.append(f"• عملکرد قبلی: {stats['win_rate']:.0f}% WR ({stats['wins']}W/{stats['losses']}L)")
+   235→        except Exception:
+   236→            pass
+   237→
+   238→        return '\n'.join(msg)
+   239→
+   240→    @staticmethod
+   241→    def _format_decision_full(d, rank: int) -> list:
+   242→        """فرمت کامل یک تصمیم برای تلگرام"""
+   243→        from core.data_models import Decision
+   244→
+   245→        lines = []
+   246→        emoji = {
+   247→            Decision.LONG: '🟢',
+   248→            Decision.SHORT: '🔴',
+   249→            Decision.WAIT: '🟡',
+   250→            Decision.NO_TRADE: '⚪'
+   251→        }.get(d.decision, '⚪')
+   252→
+   253→        lines.append(f"\n<b>{rank}. {emoji} {d.symbol} → {d.decision.value}</b>")
+   254→        lines.append(f"   اعتماد مغز: {d.confidence:.0%} | قدرت: {d.signal_strength}")
+   255→        lines.append("")
+   256→
+   257→        # پارامترهای معامله (فقط برای LONG/SHORT)
+   258→        if d.entry_price > 0:
+   259→            lines.append(f"📍 <b>نقطه ورود:</b> {d.entry_price}")
+   260→            lines.append(f"🔴 <b>استاپ لاس:</b> {d.stop_loss}")
+   261→            lines.append(f"🎯 <b>اهداف:</b>")
+   262→            lines.append(f"   TP1: {d.target_1} | TP2: {d.target_2} | TP3: {d.target_3}")
+   263→            lines.append(f"📊 <b>RR:</b> 1:{d.risk_reward:.1f}")
+   264→            lines.append("")
+   265→
+   266→        # خلاصه هر ایجنت
+   267→        lines.append(f"📋 <b>گزارش 6 ایجنت:</b>")
+   268→        lines.append(f"   1️⃣ بازار: {d.market_scan_summary}")
+   269→        lines.append(f"   2️⃣ بنیادی: {d.fundamental_summary}")
+   270→        lines.append(f"   3️⃣ صعودی: {d.bullish_summary}")
+   271→        lines.append(f"   4️⃣ نزولی: {d.bearish_summary}")
+   272→        lines.append(f"   5️⃣ ریسک: {d.risk_summary}")
+   273→        lines.append(f"   6️⃣ بک‌تست: {d.backtest_summary}")
+   274→        lines.append("")
+   275→
+   276→        # دلایل موافق
+   277→        if d.reasons_pro:
+   278→            lines.append(f"✅ <b>دلایل موافق ({len(d.reasons_pro)} مورد):</b>")
+   279→            for r in d.reasons_pro[:5]:
+   280→                lines.append(f"   • {r}")
+   281→
+   282→        # دلایل مخالف
+   283→        if d.reasons_con:
+   284→            lines.append(f"❌ <b>دلایل مخالف ({len(d.reasons_con)} مورد):</b>")
+   285→            for r in d.reasons_con[:5]:
+   286→                lines.append(f"   • {r}")
+   287→        lines.append("")
+   288→
+   289→        # استدلال کامل مغز مرکزی
+   290→        if d.brain_reasoning:
+   291→            lines.append(f"🧠 <b>استدلال مغز مرکزی:</b>")
+   292→            # تقسیم متن طولانی به خطوط کوتاه‌تر
+   293→            reasoning = d.brain_reasoning
+   294→            if len(reasoning) > 500:
+   295→                reasoning = reasoning[:500] + "..."
+   296→            lines.append(f"   {reasoning}")
+   297→
+   298→        return lines
+   299→
+   300→    @staticmethod
+   301→    def _format_decision(d, rank: int) -> list:
+   302→        """فرمت‌بندی یک تصمیم برای تلگرام"""
+   303→        from core.data_models import Decision
+   304→
+   305→        lines = []
+   306→        emoji = {
+   307→            Decision.LONG: '🟢',
+   308→            Decision.SHORT: '🔴',
+   309→            Decision.WAIT: '🟡',
+   310→            Decision.NO_TRADE: '⚪'
+   311→        }.get(d.decision, '⚪')
+   312→
+   313→        lines.append(f"\n<b>{rank}. {emoji} {d.symbol} | {d.decision.value}</b>")
+   314→        lines.append(f"   اعتماد: {d.confidence:.0%} | قدرت: {d.signal_strength}")
+   315→
+   316→        if d.entry_price > 0:
+   317→            lines.append(f"   📍 ورود: {d.entry_price}")
+   318→            lines.append(f"   🔴 استاپ: {d.stop_loss}")
+   319→            lines.append(f"   🎯 TP1: {d.target_1} | TP2: {d.target_2} | TP3: {d.target_3}")
+   320→            lines.append(f"   📊 RR: 1:{d.risk_reward:.1f}")
+   321→
+   322→        # خلاصه ایجنت‌ها
+   323→        lines.append(f"   📋 <b>خلاصه ایجنت‌ها:</b>")
+   324→        lines.append(f"   • بازار: {d.market_scan_summary[:80]}")
+   325→        lines.append(f"   • بنیادی: {d.fundamental_summary[:80]}")
+   326→        lines.append(f"   • صعودی: {d.bullish_summary[:80]}")
+   327→        lines.append(f"   • نزولی: {d.bearish_summary[:80]}")
+   328→        lines.append(f"   • ریسک: {d.risk_summary[:80]}")
+   329→        lines.append(f"   • بک‌تست: {d.backtest_summary[:80]}")
+   330→
+   331→        # دلایل
+   332→        if d.reasons_pro:
+   333→            lines.append(f"   ✅ <b>موافق:</b>")
+   334→            for r in d.reasons_pro[:3]:
+   335→                lines.append(f"      • {r}")
+   336→        if d.reasons_con:
+   337→            lines.append(f"   ❌ <b>مخالف:</b>")
+   338→            for r in d.reasons_con[:3]:
+   339→                lines.append(f"      • {r}")
+   340→
+   341→        # استدلال مغز
+   342→        lines.append(f"   🧠 <b>تصمیم مغز:</b> {d.brain_reasoning[:150]}")
+   343→
+   344→        return lines
+   345→
+   346→    # ----------------- ارسال گزارش کامل اسکنر -----------------
+   347→    def send_scan_report(self, pdf_path: str, excel_path: str, signals: Dict, scan_summary: Dict, event_guidance: Dict = None) -> bool:
+   348→        """
+   349→        ارسال کامل گزارش اسکنر:
+   350→        1. پیام هشدار رویداد (در صورت وجود رویداد مهم)
+   351→        2. پیام خلاصه با برترین سیگنال‌ها + تحلیل حجم
+   352→        3. فایل PDF
+   353→        4. فایل Excel
+   354→        """
+   355→        if not self.is_configured():
+   356→            logger.warning("تلگرام پیکربندی نشده. گزارش ارسال نشد.")
+   357→            return False
+   358→
+   359→        success = True
+   360→
+   361→        # 1. ارسال هشدار رویداد اقتصادی (در صورت وجود)
+   362→        if event_guidance and event_guidance.get('has_events'):
+   363→            event_msg = self._build_event_message(event_guidance)
+   364→            if event_msg:
+   365→                self.send_message(event_msg)
+   366→                # اگر رویداد بحرانی است، مکث کوتاه
+   367→                if event_guidance.get('risk_level') == 'critical':
+   368→                    import time
+   369→                    time.sleep(1)
+   370→
+   371→        # 2. ارسال پیام خلاصه با تحلیل حجم
+   372→        summary_msg = self._build_summary_message(signals, scan_summary, event_guidance)
+   373→        if not self.send_message(summary_msg):
+   374→            success = False
+   375→
+   376→        # 3. ارسال فایل PDF
+   377→        pdf_caption = f"📊 گزارش اسکنر کریپتو - {config.tehran_now().strftime('%H:%M')} (تهران)"
+   378→        if event_guidance and event_guidance.get('has_events'):
+   379→            nearest = event_guidance.get('nearest_event', {})
+   380→            if nearest:
+   381→                pdf_caption += f"\n⚠ رویداد پیش‌رو: {nearest.get('name', '')}"
+   382→        if not self.send_document(pdf_path, pdf_caption):
+   383→            success = False
+   384→
+   385→        # 4. ارسال فایل Excel
+   386→        if os.path.exists(excel_path):
+   387→            excel_caption = f"📋 فایل Excel - {config.tehran_now().strftime('%H:%M')}"
+   388→            if not self.send_document(excel_path, excel_caption):
+   389→                pass
+   390→
+   391→        return success
+   392→
+   393→    # ----------------- ساخت پیام رویداد -----------------
+   394→    @staticmethod
+   395→    def _build_event_message(event_guidance: Dict) -> str:
+   396→        """ساخت پیام هشدار رویداد اقتصادی"""
+   397→        if not event_guidance or not event_guidance.get('has_events'):
+   398→            return ''
+   399→
+   400→        risk_level = event_guidance.get('risk_level', 'low')
+   401→        message = event_guidance.get('message', '')
+   402→        recommendations = event_guidance.get('recommendations', [])
+   403→        nearest = event_guidance.get('nearest_event', {})
+   404→        hours_until = event_guidance.get('hours_until_nearest', 0)
+   405→
+   406→        # انتخاب ایموجی بر اساس سطح ریسک
+   407→        if risk_level == 'critical':
+   408→            emoji = '🚨'
+   409→        elif risk_level == 'high':
+   410→            emoji = '⚠'
+   411→        elif risk_level == 'medium':
+   412→            emoji = '📋'
+   413→        else:
+   414→            emoji = 'ℹ'
+   415→
+   416→        msg = []
+   417→        msg.append(f"{emoji} <b>هشدار رویداد اقتصادی</b>")
+   418→        msg.append(f"━━━━━━━━━━━━━━━━━━━━")
+   419→        msg.append(f"<b>{message}</b>")
+   420→        if nearest:
+   421→            msg.append(f"")
+   422→            msg.append(f"📅 رویداد: <b>{nearest.get('name', '')}</b>")
+   423→            msg.append(f"⏰ زمان: {nearest.get('typical_time_tehran', 'نامشخص')} (تهران)")
+   424→            msg.append(f"📊 تاثیر: {nearest.get('impact', '').upper()}")
+   425→            msg.append(f"🕐 تا رویداد: <b>{hours_until:.1f} ساعت</b>")
+   426→            msg.append(f"📝 {nearest.get('description', '')}")
+   427→        msg.append("")
+   428→        msg.append(f"<b>توصیه‌ها:</b>")
+   429→        for rec in recommendations:
+   430→            msg.append(f"  {rec}")
+   431→        msg.append("")
+   432→        msg.append("━━━━━━━━━━━━━━━━━━━━")
+   433→
+   434→        return '\n'.join(msg)
+   435→
+   436→    # ----------------- ساخت پیام خلاصه -----------------
+   437→    @staticmethod
+   438→    def _build_summary_message(signals: Dict, scan_summary: Dict, event_guidance: Dict = None) -> str:
+   439→        """ساخت پیام خلاصه با برترین سیگنال‌ها + تحلیل حجم (HTML)"""
+   440→        now = config.tehran_now()
+   441→        msg = []
+   442→        msg.append(f"<b>📊 گزارش اسکنر کریپتو</b>")
+   443→        msg.append(f"🕐 {now.strftime('%Y-%m-%d %H:%M')} (تهران)")
+   444→        msg.append(f"━━━━━━━━━━━━━━━━━━━━")
+   445→        msg.append(f"🔢 کوین‌های اسکن شده: <b>{scan_summary.get('total_scanned', 0)}</b>")
+   446→        msg.append(f"✅ تحلیل‌های موفق: <b>{scan_summary.get('successful', 0)}</b>")
+   447→        msg.append(f"⏱ مدت زمان: <b>{round(scan_summary.get('duration_sec', 0), 1)}s</b>")
+   448→        msg.append(f"💰 حداقل مارکت کپ: <b>$100M</b>")
+   449→        msg.append("")
+   450→
+   451→        # برترین لانگ‌ها
+   452→        long_signals = signals.get('long', [])
+   453→        if long_signals:
+   454→            msg.append("🟢 <b>سیگنال‌های لانگ (LONG)</b>")
+   455→            msg.append("━━━━━━━━━━━━━━━━━━━━")
+   456→            for i, s in enumerate(long_signals[:3], 1):
+   457→                coin = s.get('coin', {})
+   458→                setup = s.get('setup', {})
+   459→                score = s.get('long_score', 0)
+   460→                vol_entry = s.get('volume_entry', {})
+   461→                smc_data = s.get('_smc_data', {})
+   462→                entry = TelegramSender._fmt_price(setup.get('entry_price', 0))
+   463→                stop = TelegramSender._fmt_price(setup.get('stop_loss', 0))
+   464→                target1 = TelegramSender._fmt_price(setup.get('target_1', 0))
+   465→                target2 = TelegramSender._fmt_price(setup.get('target_2', 0))
+   466→                target3 = TelegramSender._fmt_price(setup.get('target_3', 0))
+   467→                stop_pct = setup.get('stop_pct', 0)
+   468→                rr = setup.get('risk_reward', 0)
+   469→
+   470→                msg.append(f"\n<b>{i}. {coin.get('base', '')} | امتیاز: {score:.1f}</b>")
+   471→                msg.append(f"💰 قیمت فعلی: {TelegramSender._fmt_price(setup.get('current_price', 0))}")
+   472→
+   473→                # SMC تحلیل ساختار
+   474→                if smc_data and smc_data.get('available'):
+   475→                    smc_4h = smc_data.get('4h', {})
+   476→                    smc_1h = smc_data.get('1h', {})
+   477→                    smc_15m = smc_data.get('15m', {})
+   478→                    combined_dir = smc_data.get('combined_direction', 'neutral')
+   479→                    quality = smc_data.get('setup_quality', 0)
+   480→
+   481→                    dir_emoji = '🟢' if combined_dir == 'bullish' else '🔴' if combined_dir == 'bearish' else '⚪'
+   482→                    msg.append(f"{dir_emoji} <b>ساختار بازار (SMC):</b>")
+   483→
+   484→                    if smc_4h.get('available'):
+   485→                        msg.append(f"  • 4H: {smc_4h.get('structure', 'نامشخص')}")
+   486→                    if smc_1h.get('available'):
+   487→                        msg.append(f"  • 1H: {smc_1h.get('structure', 'نامشخص')}")
+   488→                    if smc_15m.get('available'):
+   489→                        msg.append(f"  • 15M: {smc_15m.get('structure', 'نامشخص')}")
+   490→
+   491→                    # Order Block
+   492→                    if smc_1h.get('in_bull_ob'):
+   493→                        msg.append(f"  📦 قیمت در Order Block صعودی: {smc_1h.get('bull_ob_bottom', 0):.6f} - {smc_1h.get('bull_ob_top', 0):.6f}")
+   494→                    elif smc_1h.get('near_bull_ob'):
+   495→                        msg.append(f"  📦 نزدیک Order Block صعودی")
+   496→
+   497→                    # FVG
+   498→                    if smc_1h.get('last_fvg') and 'BULLISH' in smc_1h.get('last_fvg', ''):
+   499→                        msg.append(f"  📊 Fair Value Gap صعودی: {smc_1h.get('fvg_bottom', 0):.6f} - {smc_1h.get('fvg_top', 0):.6f}")
+   500→
+   501→                    msg.append(f"  ✅ تعداد تأییدها: {quality}/5")
+   502→
+   503→                # نقاط ورود و خروج
+   504→                msg.append(f"\n📍 <b>نقطه ورود:</b> {entry}")
+   505→                msg.append(f"   استراتژی: {setup.get('entry_strategy', '')}")
+   506→                if setup.get('entry_reasons'):
+   507→                    for reason in setup.get('entry_reasons', [])[:2]:
+   508→                        msg.append(f"   • {reason}")
+   509→
+   510→                msg.append(f"\n🔴 <b>استاپ لاس:</b> {stop} ({stop_pct}%)")
+   511→                msg.append(f"   دلیل: {setup.get('stop_reason', '')}")
+   512→
+   513→                msg.append(f"\n🎯 <b>اهداف سود:</b>")
+   514→                msg.append(f"   TP1: {target1} (RR 1:2) - {setup.get('target_1_reason', '')}")
+   515→                msg.append(f"   TP2: {target2} (RR 1:3) - {setup.get('target_2_reason', '')}")
+   516→                msg.append(f"   TP3: {target3} (RR 1:5) - {setup.get('target_3_reason', '')}")
+   517→
+   518→                # شرط ورود و تایم فریم
+   519→                msg.append(f"\n⏰ <b>تایم فریم ورود:</b> 15 دقیقه")
+   520→                msg.append(f"📋 <b>شرط ورود:</b>")
+   521→                wall_check = setup.get('wall_check', {})
+   522→                if wall_check and wall_check.get('near_wall'):
+   523→                    msg.append(f"   ⚠ نزدیک دیوار فروش - صبر کن تا شکست معتبر")
+   524→                    msg.append(f"   → ورود بعد از کندل بسته 15m بالای {wall_check.get('wall_price', 0):.6f}")
+   525→                else:
+   526→                    msg.append(f"   → صبر کن تا قیمت به {entry} برسد")
+   527→                    msg.append(f"   → تأیید با کندل بسته 15m")
+   528→                msg.append(f"   → حجم باید بالای میانگین باشد")
+   529→
+   530→                # داده‌های بازار
+   531→                info_parts = []
+   532→                if vol_entry:
+   533→                    h1_vol = vol_entry.get('1h', {}).get('vol_ratio', 1)
+   534→                    m15_vol = vol_entry.get('15m', {}).get('vol_ratio', 1)
+   535→                    info_parts.append(f"حجم 1h: {h1_vol}x | 15m: {m15_vol}x")
+   536→
+   537→                oi_data = s.get('_oi_data')
+   538→                if oi_data and oi_data.get('oi_usd'):
+   539→                    funding_rate = oi_data.get('funding_rate', 0)
+   540→                    info_parts.append(f"OI: ${oi_data['oi_usd']/1e6:.0f}M | Funding: {funding_rate*100:.4f}%")
+   541→
+   542→                flow_data = s.get('_flow_data')
+   543→                if flow_data:
+   544→                    net = flow_data.get('net_flow_24h_usd', 0)
+   545→                    if abs(net) >= 1e6:
+   546→                        net_str = f"${net/1e6:.1f}M"
+   547→                    elif abs(net) >= 1e3:
+   548→                        net_str = f"${net/1e3:.0f}K"
+   549→                    else:
+   550→                        net_str = f"${net:.0f}"
+   551→                    info_parts.append(f"Flow: {net_str} ({flow_data.get('direction_en', '')})")
+   552→
+   553→                btc_data = s.get('_btc_data')
+   554→                if btc_data and btc_data.get('available'):
+   555→                    btc_score = btc_data.get('btc_score', 0)
+   556→                    change_4h = btc_data.get('4h', {}).get('change_24h_vs_btc_pct', 0)
+   557→                    if btc_score > 0:
+   558→                        info_parts.append(f"vs BTC: {change_4h:+.1f}% (قوی‌تر)")
+   559→                    elif btc_score < 0:
+   560→                        info_parts.append(f"vs BTC: {change_4h:+.1f}% (ضعیف‌تر)")
+   561→
+   562→                if info_parts:
+   563→                    msg.append(f"\n📊 <b>داده‌های بازار:</b>")
+   564→                    for part in info_parts:
+   565→                        msg.append(f"   • {part}")
+   566→
+   567→        # برترین شورت‌ها
+   568→        short_signals = signals.get('short', [])
+   569→        if short_signals:
+   570→            msg.append("\n\n🔴 <b>سیگنال‌های شورت (SHORT)</b>")
+   571→            msg.append("━━━━━━━━━━━━━━━━━━━━")
+   572→            for i, s in enumerate(short_signals[:3], 1):
+   573→                coin = s.get('coin', {})
+   574→                setup = s.get('setup', {})
+   575→                score = s.get('short_score', 0)
+   576→                vol_entry = s.get('volume_entry', {})
+   577→                smc_data = s.get('_smc_data', {})
+   578→                entry = TelegramSender._fmt_price(setup.get('entry_price', 0))
+   579→                stop = TelegramSender._fmt_price(setup.get('stop_loss', 0))
+   580→                target1 = TelegramSender._fmt_price(setup.get('target_1', 0))
+   581→                target2 = TelegramSender._fmt_price(setup.get('target_2', 0))
+   582→                target3 = TelegramSender._fmt_price(setup.get('target_3', 0))
+   583→                stop_pct = setup.get('stop_pct', 0)
+   584→                rr = setup.get('risk_reward', 0)
+   585→
+   586→                msg.append(f"\n<b>{i}. {coin.get('base', '')} | امتیاز: {score:.1f}</b>")
+   587→                msg.append(f"💰 قیمت فعلی: {TelegramSender._fmt_price(setup.get('current_price', 0))}")
+   588→
+   589→                # SMC تحلیل ساختار
+   590→                if smc_data and smc_data.get('available'):
+   591→                    smc_4h = smc_data.get('4h', {})
+   592→                    smc_1h = smc_data.get('1h', {})
+   593→                    smc_15m = smc_data.get('15m', {})
+   594→                    combined_dir = smc_data.get('combined_direction', 'neutral')
+   595→                    quality = smc_data.get('setup_quality', 0)
+   596→
+   597→                    dir_emoji = '🟢' if combined_dir == 'bullish' else '🔴' if combined_dir == 'bearish' else '⚪'
+   598→                    msg.append(f"{dir_emoji} <b>ساختار بازار (SMC):</b>")
+   599→
+   600→                    if smc_4h.get('available'):
+   601→                        msg.append(f"  • 4H: {smc_4h.get('structure', 'نامشخص')}")
+   602→                    if smc_1h.get('available'):
+   603→                        msg.append(f"  • 1H: {smc_1h.get('structure', 'نامشخص')}")
+   604→                    if smc_15m.get('available'):
+   605→                        msg.append(f"  • 15M: {smc_15m.get('structure', 'نامشخص')}")
+   606→
+   607→                    # Order Block
+   608→                    if smc_1h.get('in_bear_ob'):
+   609→                        msg.append(f"  📦 قیمت در Order Block نزولی: {smc_1h.get('bear_ob_bottom', 0):.6f} - {smc_1h.get('bear_ob_top', 0):.6f}")
+   610→                    elif smc_1h.get('near_bear_ob'):
+   611→                        msg.append(f"  📦 نزدیک Order Block نزولی")
+   612→
+   613→                    # FVG
+   614→                    if smc_1h.get('last_fvg') and 'BEARISH' in smc_1h.get('last_fvg', ''):
+   615→                        msg.append(f"  📊 Fair Value Gap نزولی: {smc_1h.get('fvg_bottom', 0):.6f} - {smc_1h.get('fvg_top', 0):.6f}")
+   616→
+   617→                    msg.append(f"  ✅ تعداد تأییدها: {quality}/5")
+   618→
+   619→                # نقاط ورود و خروج
+   620→                msg.append(f"\n📍 <b>نقطه ورود:</b> {entry}")
+   621→                msg.append(f"   استراتژی: {setup.get('entry_strategy', '')}")
+   622→                if setup.get('entry_reasons'):
+   623→                    for reason in setup.get('entry_reasons', [])[:2]:
+   624→                        msg.append(f"   • {reason}")
+   625→
+   626→                msg.append(f"\n🔴 <b>استاپ لاس:</b> {stop} ({stop_pct}%)")
+   627→                msg.append(f"   دلیل: {setup.get('stop_reason', '')}")
+   628→
+   629→                msg.append(f"\n🎯 <b>اهداف سود:</b>")
+   630→                msg.append(f"   TP1: {target1} (RR 1:2) - {setup.get('target_1_reason', '')}")
+   631→                msg.append(f"   TP2: {target2} (RR 1:3) - {setup.get('target_2_reason', '')}")
+   632→                msg.append(f"   TP3: {target3} (RR 1:5) - {setup.get('target_3_reason', '')}")
+   633→
+   634→                # شرط ورود و تایم فریم
+   635→                msg.append(f"\n⏰ <b>تایم فریم ورود:</b> 15 دقیقه")
+   636→                msg.append(f"📋 <b>شرط ورود:</b>")
+   637→                wall_check = setup.get('wall_check', {})
+   638→                if wall_check and wall_check.get('near_wall'):
+   639→                    msg.append(f"   ⚠ نزدیک دیوار خرید - صبر کن تا شکست معتبر")
+   640→                    msg.append(f"   → ورود بعد از کندل بسته 15m زیر {wall_check.get('wall_price', 0):.6f}")
+   641→                else:
+   642→                    msg.append(f"   → صبر کن تا قیمت به {entry} برسد")
+   643→                    msg.append(f"   → تأیید با کندل بسته 15m")
+   644→                msg.append(f"   → حجم باید بالای میانگین باشد")
+   645→
+   646→                # داده‌های بازار
+   647→                info_parts = []
+   648→                if vol_entry:
+   649→                    h1_vol = vol_entry.get('1h', {}).get('vol_ratio', 1)
+   650→                    m15_vol = vol_entry.get('15m', {}).get('vol_ratio', 1)
+   651→                    info_parts.append(f"حجم 1h: {h1_vol}x | 15m: {m15_vol}x")
+   652→
+   653→                oi_data = s.get('_oi_data')
+   654→                if oi_data and oi_data.get('oi_usd'):
+   655→                    funding_rate = oi_data.get('funding_rate', 0)
+   656→                    info_parts.append(f"OI: ${oi_data['oi_usd']/1e6:.0f}M | Funding: {funding_rate*100:.4f}%")
+   657→
+   658→                flow_data = s.get('_flow_data')
+   659→                if flow_data:
+   660→                    net = flow_data.get('net_flow_24h_usd', 0)
+   661→                    if abs(net) >= 1e6:
+   662→                        net_str = f"${net/1e6:.1f}M"
+   663→                    elif abs(net) >= 1e3:
+   664→                        net_str = f"${net/1e3:.0f}K"
+   665→                    else:
+   666→                        net_str = f"${net:.0f}"
+   667→                    info_parts.append(f"Flow: {net_str} ({flow_data.get('direction_en', '')})")
+   668→
+   669→                btc_data = s.get('_btc_data')
+   670→                if btc_data and btc_data.get('available'):
+   671→                    btc_score = btc_data.get('btc_score', 0)
+   672→                    change_4h = btc_data.get('4h', {}).get('change_24h_vs_btc_pct', 0)
+   673→                    if btc_score > 0:
+   674→                        info_parts.append(f"vs BTC: {change_4h:+.1f}% (قوی‌تر)")
+   675→                    elif btc_score < 0:
+   676→                        info_parts.append(f"vs BTC: {change_4h:+.1f}% (ضعیف‌تر)")
+   677→
+   678→                if info_parts:
+   679→                    msg.append(f"\n📊 <b>داده‌های بازار:</b>")
+   680→                    for part in info_parts:
+   681→                        msg.append(f"   • {part}")
+   682→
+   683→        # راهنمای تحلیل
+   684→        msg.append("━━━━━━━━━━━━━━━━━━━━")
+   685→        msg.append("📊 <b>راهنمای تحلیل:</b>")
+   686→        msg.append("  🟢 حجم بالا / Funding منفی / Flow مثبت = تایید ورود")
+   687→        msg.append("  💪 قوی‌تر از BTC = ارز از بیت‌کوین بهتر عمل می‌کند")
+   688→        msg.append("  📉 ضعیف‌تر از BTC = ارز از بیت‌کوین بدتر عمل می‌کند")
+   689→        msg.append("  🟡 حجم متوسط = احتیاط")
+   690→        msg.append("  🔴 حجم کم / Funding مثبت / Flow منفی = هشدار")
+   691→        msg.append("  ⚪ خنثی")
+   692→
+   693→        # رویداد اقتصادی
+   694→        if event_guidance and event_guidance.get('has_events'):
+   695→            msg.append("")
+   696→            risk = event_guidance.get('risk_level', 'low')
+   697→            risk_emoji = {'critical': '🚨', 'high': '⚠', 'medium': '📋', 'low': 'ℹ'}.get(risk, 'ℹ')
+   698→            msg.append(f"{risk_emoji} <b>رویداد پیش‌رو:</b> {event_guidance.get('message', '')}")
+   699→        else:
+   700→            msg.append("")
+   701→            msg.append("✅ هیچ رویداد مهمی در 24 ساعت آینده وجود ندارد")
+   702→
+   703→        msg.append("")
+   704→        msg.append("📋 جزئیات کامل در فایل PDF ضمیمه")
+   705→        msg.append("⚠ این گزارش تحلیلی است، نه توصیه سرمایه‌گذاری")
+   706→
+   707→        return '\n'.join(msg)
+   708→
+   709→    @staticmethod
+   710→    def _fmt_price(price) -> str:
+   711→        """فرمت‌بندی قیمت خوانا - نه scientific notation"""
+   712→        if price is None or price == 0:
+   713→            return '-'
+   714→        try:
+   715→            price = float(price)
+   716→            if price >= 1000:
+   717→                return f'{price:,.2f}'
+   718→            elif price >= 1:
+   719→                return f'{price:.4f}'
+   720→            elif price >= 0.01:
+   721→                return f'{price:.5f}'
+   722→            elif price >= 0.0001:
+   723→                return f'{price:.7f}'
+   724→            elif price >= 0.000001:
+   725→                return f'{price:.9f}'
+   726→            else:
+   727→                return f'{price:.12f}'
+   728→        except Exception:
+   729→            return str(price)
+   730→
+   731→    @staticmethod
+   732→    def _split_text(text: str, max_length: int) -> List[str]:
+   733→        """تقسیم متن طولانی به چانک‌ها"""
+   734→        chunks = []
+   735→        lines = text.split('\n')
+   736→        current = ''
+   737→        for line in lines:
+   738→            if len(current) + len(line) + 1 > max_length:
+   739→                chunks.append(current)
+   740→                current = line
+   741→            else:
+   742→                current = current + '\n' + line if current else line
+   743→        if current:
+   744→            chunks.append(current)
+   745→        return chunks
+   746→
+   747→    # ----------------- تست اتصال -----------------
+   748→    def test_connection(self) -> bool:
+   749→        """تست اتصال به تلگرام"""
+   750→        if not self.is_configured():
+   751→            return False
+   752→        try:
+   753→            url = f'{self.api_base}/getMe'
+   754→            resp = requests.get(url, timeout=10)
+   755→            if resp.status_code == 200:
+   756→                bot_info = resp.json()
+   757→                if bot_info.get('ok'):
+   758→                    bot_name = bot_info['result']['username']
+   759→                    logger.info(f"ربات تلگرام متصل: @{bot_name}")
+   760→                    # ارسال پیام تست
+   761→                    test_msg = "✅ تست اتصال موفق بود. اسکنر کریپتو آماده ارسال گزارش است."
+   762→                    return self.send_message(test_msg)
+   763→            return False
+   764→        except Exception as e:
+   765→            logger.error(f"خطا در تست اتصال: {e}")
+   766→            return False
+   767→

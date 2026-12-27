@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { Toaster } from "@/components/ui/toaster";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
 import { SiteHeader } from "@/components/layout/site-header";
 import { SiteFooter } from "@/components/layout/site-footer";
@@ -54,7 +53,6 @@ export default function RootLayout({
         <SiteHeader />
         <main className="flex-1 w-full">{children}</main>
         <SiteFooter />
-        <Toaster />
         <SonnerToaster position="bottom-right" richColors closeButton />
       </body>
     </html>

@@ -9,7 +9,8 @@ Scanner + Brain Runner
 4. فرصت‌ها در watchlist ثبت می‌شوند
 5. تصمیمات در memory ذخیره می‌شوند
 """
-import sys, os, time, logging
+import sys, os, time, logging, uuid
+from datetime import datetime, timezone
 
 os.environ['TZ'] = 'Asia/Tehran'
 try:
@@ -44,7 +45,42 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _scanlog_start(run_id: str):
+    """ثبت شروع اسکن در جدول scan_log (Supabase) - هرگز اسکن را نمی‌شکند"""
+    try:
+        from supabase_client import get_supabase_db
+        sb = get_supabase_db()
+        if sb.enabled:
+            sb.start_scan(run_id)
+            logger.info(f"scan_log started: {run_id}")
+    except Exception as e:
+        logger.warning(f"scan_log start failed (ignored): {e}")
+
+
+def _scanlog_finish(run_id: str, total: int, longs: int, shorts: int, error: str = None):
+    """ثبت پایان اسکن در جدول scan_log (Supabase) - هرگز اسکن را نمی‌شکند"""
+    try:
+        from supabase_client import get_supabase_db
+        sb = get_supabase_db()
+        if sb.enabled:
+            sb.finish_scan(run_id, {'total': total, 'longs': longs, 'shorts': shorts}, error=error)
+            logger.info(f"scan_log finished: {run_id} (total={total}, longs={longs}, shorts={shorts})")
+    except Exception as e:
+        logger.warning(f"scan_log finish failed (ignored): {e}")
+
+
 def run():
+    """نقطه ورود با ثبت scan_log - خطای لاگینگ هرگز اسکن را نمی‌شکند"""
+    run_id = f"scan-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}"
+    _scanlog_start(run_id)
+    try:
+        return _run_impl(run_id)
+    except Exception as e:
+        _scanlog_finish(run_id, 0, 0, 0, error=str(e)[:300])
+        raise
+
+
+def _run_impl(run_id: str):
     """اجرای کامل"""
     start = time.time()
     logger.info("=" * 60)
@@ -62,6 +98,7 @@ def run():
     coins = fetcher.fetch_top_market_cap_coins()
     if not coins:
         logger.error("هیچ کوینی یافت نشد")
+        _scanlog_finish(run_id, 0, 0, 0)
         return False
     logger.info(f"تعداد: {len(coins)}")
 
@@ -238,6 +275,8 @@ def run():
                     reasons_pro=d.reasons_pro,
                     reasons_con=d.reasons_con,
                     reasoning=d.brain_reasoning,
+                    # متریک‌های واقعی محاسبه‌شده در scanner (ADX/ATR/RVOL/OI/liquidity/...)
+                    metrics=(d.data or {}).get('metrics') if hasattr(d, 'data') else None,
                 )
                 # ذخیره داده مشتقات — فقط وقتی Coinalyze داده واقعی برگردانده
                 # (available=False یعنی داده‌ای نیست؛ ذخیره صفرها گمراه‌کننده است)
@@ -269,6 +308,12 @@ def run():
         logger.warning(f"اخبار: {e}")
 
     logger.info(f"اتمام - {duration:.1f}s")
+    _scanlog_finish(
+        run_id,
+        scan_summary.get('total_scanned', 0),
+        scan_summary.get('long_count', 0),
+        scan_summary.get('short_count', 0),
+    )
     return True
 
 

@@ -132,8 +132,32 @@ export function PerformancePanel({ stats, loading }: PerformancePanelProps) {
 
         <p className="text-[11px] text-muted-foreground">
           <Target className="mr-1 inline size-3" aria-hidden="true" />
-          Based on {total_signals} settled signals.
+          Based on {(stats.settled_count ?? total_signals) || 0} settled signals.
         </p>
+
+        {/* Settlement-aware counters (additive; undefined until the
+            settlement-aware backend lands). Shown honestly, including 0. */}
+        {(stats.open_count != null ||
+          stats.expired_count != null ||
+          stats.ambiguous_count != null) && (
+          <div className="flex flex-wrap gap-1.5 text-[10px]">
+            {stats.open_count != null && (
+              <span className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">
+                Open: <span className="font-mono text-foreground">{stats.open_count}</span>
+              </span>
+            )}
+            {stats.expired_count != null && (
+              <span className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">
+                Expired: <span className="font-mono text-foreground">{stats.expired_count}</span>
+              </span>
+            )}
+            {stats.ambiguous_count != null && (
+              <span className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">
+                Ambiguous: <span className="font-mono text-foreground">{stats.ambiguous_count}</span>
+              </span>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

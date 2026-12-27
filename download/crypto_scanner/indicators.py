@@ -142,7 +142,9 @@ class Indicators:
             return float(val) if not pd.isna(val) else default
 
         close = safe_get('close', 0)
-        rsi = safe_get('RSI_14', 50)
+        # RSI صادقانه: اگر محاسبه نشد None (نه عدد جعلی 50)
+        raw_rsi = last.get('RSI_14', None)
+        rsi = float(raw_rsi) if raw_rsi is not None and not pd.isna(raw_rsi) else None
         atr = safe_get('ATRr_14', close * 0.02)
         adx = safe_get('ADX_14', 0)
         mfi = safe_get('MFI_14', 50)
@@ -173,14 +175,16 @@ class Indicators:
         trend_bullish = (ema21 > ema50) and (close > ema50)
         trend_bearish = (ema21 < ema50) and (close < ema50)
 
-        # مومنتوم هوشمند RSI
+        # مومنتوم هوشمند RSI (None-safe: بدون RSI، مومنتوم RSI غیرفعال)
         # RSI < 25 = اشباع فروش = احتمال بازگشت (نه نزولی!)
         # RSI > 75 = اشباع خرید = احتمال ریزش (نه صعودی!)
-        momentum_bearish = (ema21 < ema50) and (rsi > 25) and (rsi < 50) and (macd_diff < 0)
-        momentum_bullish = (ema21 > ema50) and (rsi > 50) and (rsi < 75) and (macd_diff > 0)
+        rsi_low = isinstance(rsi, (int, float)) and rsi > 25 and rsi < 50
+        rsi_high = isinstance(rsi, (int, float)) and rsi > 50 and rsi < 75
+        momentum_bearish = (ema21 < ema50) and rsi_low and (macd_diff < 0)
+        momentum_bullish = (ema21 > ema50) and rsi_high and (macd_diff > 0)
 
-        oversold = rsi < 25
-        overbought = rsi > 75
+        oversold = isinstance(rsi, (int, float)) and rsi < 25
+        overbought = isinstance(rsi, (int, float)) and rsi > 75
 
         trend_bullish = trend_bullish or momentum_bullish
         trend_bearish = trend_bearish or momentum_bearish
@@ -300,6 +304,10 @@ class Indicators:
         if pd.isna(atr) or atr <= 0:
             atr = close * 0.02  # fallback
 
+        # RSI صادقانه: None وقتی محاسبه نشد
+        raw_rsi = last.get('RSI_14', None)
+        rsi_val = round(float(raw_rsi), 1) if raw_rsi is not None and not pd.isna(raw_rsi) else None
+
         if direction == 'LONG':
             entry = close
             stop_loss = entry - (atr * atr_multiplier)
@@ -335,7 +343,7 @@ class Indicators:
             'risk_pct': round(risk_pct, 2),
             'risk_reward': round(actual_rr, 1),
             'position_size_pct': round(position_size_pct, 1),
-            'rsi': round(float(last.get('RSI_14', 50)), 1),
+            'rsi': rsi_val,
             'adx': round(float(last.get('ADX_14', 0)), 1),
             'mfi': round(float(last.get('MFI_14', 50)), 1),
         }

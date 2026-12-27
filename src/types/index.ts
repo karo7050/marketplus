@@ -31,13 +31,23 @@ export interface CoinRow {
   status: string;
   created_at: string;
   // Optional enriched fields that may be returned by the backend
-  price?: number;
-  change_24h?: number;
-  volume_24h?: number;
-  adx?: number;
-  long_score?: number;
-  short_score?: number;
-  vs_btc?: number;
+  price?: number | null;
+  change_24h?: number | null;
+  volume_24h?: number | null;
+  /** 24h coin change minus BTC 24h change (percentage points); null when either side is unavailable. */
+  vs_btc?: number | null;
+  // Optional per-signal metrics (may be absent until the metrics migration lands)
+  adx?: number | null;
+  atr?: number | null;
+  atr_pct?: number | null;
+  rvol?: number | null;
+  oi_change_pct?: number | null;
+  funding_rate?: number | null;
+  liquidity_usd?: number | null;
+  breakout_flag?: boolean | null;
+  market_regime?: string | null;
+  long_score?: number | null;
+  short_score?: number | null;
 }
 
 export interface CoinsResponse {
@@ -71,13 +81,38 @@ export interface CoinAnalysis {
   rsi_4h: number | null;
   adx: number | null;
   atr: number | null;
+  atr_pct?: number | null;
   trend_1h: string | null;
   trend_4h: string | null;
+  /**
+   * MACD(12,26,9) computed from 1h klines. Carries the canonical
+   * {value, signal, hist} shape plus the legacy {macd, histogram} aliases
+   * the coin detail page reads. Null when computation was not possible.
+   */
   macd?: {
-    macd: number;
+    value: number;
     signal: number;
+    hist: number;
+    macd: number;
     histogram: number;
-  };
+  } | null;
+  /** Session VWAP from 1h klines (UTC day anchor); null when unavailable. */
+  vwap?: number | null;
+  /** Bollinger bands (20, 2) from 4h klines; null when unavailable. */
+  bb?: { upper: number; mid: number; lower: number } | null;
+  /** Daily RSI context computed from 1d klines. */
+  rsi_1d?: number | null;
+  trend_1d?: string | null;
+  /** Provenance of each computed indicator; null = not available. */
+  indicators_source?: {
+    adx: string | null;
+    atr: string | null;
+    macd: string | null;
+    vwap: string | null;
+    bb: string | null;
+    rsi_1h: string | null;
+    rsi_4h: string | null;
+  } | null;
   smc: SmcData;
   derivatives: DerivativesData;
   last_signal_at?: string | null;
@@ -108,6 +143,16 @@ export interface Signal {
   return_pct?: number | null;
   created_at: string;
   settled_at?: string | null;
+  // Optional per-signal metrics (may be absent until the metrics migration lands)
+  adx?: number | null;
+  atr?: number | null;
+  atr_pct?: number | null;
+  rvol?: number | null;
+  oi_change_pct?: number | null;
+  funding_rate?: number | null;
+  liquidity_usd?: number | null;
+  breakout_flag?: boolean | null;
+  market_regime?: string | null;
 }
 
 export interface SignalsResponse {
@@ -143,6 +188,11 @@ export interface PerformanceStats {
   avg_loss: number;
   profit_factor: number;
   max_drawdown?: number;
+  // Additive settlement-aware counters
+  settled_count?: number;
+  open_count?: number;
+  expired_count?: number;
+  ambiguous_count?: number;
 }
 
 export interface ScanResult {

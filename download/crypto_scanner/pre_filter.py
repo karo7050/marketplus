@@ -184,7 +184,7 @@ class PreFilter:
             state = Indicators.get_current_state(df_btc)
 
             btc_price = state['close']
-            btc_rsi = state['rsi']
+            btc_rsi = state.get('rsi')  # می‌تواند None باشد (داده ناکافی)
             btc_trend = state.get('trend_dir', 'خنثی')
             btc_adx = state.get('adx', 0)
 
@@ -215,12 +215,12 @@ class PreFilter:
             else:
                 result['trend'] = 'neutral'
 
-            # فیلتر RSI برای BTC
-            if btc_rsi < 25:
+            # فیلتر RSI برای BTC (None-safe)
+            if btc_rsi is not None and btc_rsi < 25:
                 result['trend'] = 'oversold_bounce'  # احتمال بازگشت
                 result['long_sensitivity'] = 'low'
                 result['short_sensitivity'] = 'high'  # شورت خطرناک
-            elif btc_rsi > 75:
+            elif btc_rsi is not None and btc_rsi > 75:
                 result['trend'] = 'overbought_dump'  # احتمال ریزش
                 result['long_sensitivity'] = 'high'
                 result['short_sensitivity'] = 'low'

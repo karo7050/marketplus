@@ -41,13 +41,18 @@ class SignalEngine:
 
         # مومنتوم لانگ: RSI بالا (نه اشباع)، MACD مثبت، تقاطع صعودی
         momentum_long = 0
-        rsi_1h = state_1h.get('rsi', 50)
-        if 50 < rsi_1h < 70:
-            momentum_long += 30
-        elif 40 < rsi_1h <= 50:
-            momentum_long += 20  # بازگشت از RSI پایین
-        elif rsi_1h >= 70:
-            momentum_long += 10  # اشباع خرید
+        # RSI صادقانه: None وقتی محاسبه نشد (نه عدد جعلی 50)
+        rsi_1h = state_1h.get('rsi') if isinstance(state_1h, dict) else None
+        if rsi_1h is None:
+            rsi_unavailable = True
+        else:
+            rsi_unavailable = False
+            if 50 < rsi_1h < 70:
+                momentum_long += 30
+            elif 40 < rsi_1h <= 50:
+                momentum_long += 20  # بازگشت از RSI پایین
+            elif rsi_1h >= 70:
+                momentum_long += 10  # اشباع خرید
 
         if state_1h.get('macd_diff', 0) > 0:
             momentum_long += 20
@@ -59,12 +64,13 @@ class SignalEngine:
 
         # مومنتوم شورت: RSI پایین (نه اشباع فروش)، MACD منفی، تقاطع نزولی
         momentum_short = 0
-        if 30 < rsi_1h < 50:
-            momentum_short += 30
-        elif 50 <= rsi_1h < 60:
-            momentum_short += 20
-        elif rsi_1h <= 30:
-            momentum_short += 10  # اشباع فروش
+        if not rsi_unavailable:
+            if 30 < rsi_1h < 50:
+                momentum_short += 30
+            elif 50 <= rsi_1h < 60:
+                momentum_short += 20
+            elif rsi_1h <= 30:
+                momentum_short += 10  # اشباع فروش
 
         if state_1h.get('macd_diff', 0) < 0:
             momentum_short += 20
@@ -329,8 +335,11 @@ class SignalEngine:
             reasons.append("تقاطع صعودی MACD در تایم 15 دقیقه (تأیید ورود)")
         if state_1h.get('ema_cross_up'):
             reasons.append("تقاطع صعودی EMA20 و EMA50 در 1 ساعت")
-        if state_1h.get('rsi', 50) > 50 and state_1h.get('rsi', 50) < 70:
-            reasons.append(f"RSI در محدوده سالم صعودی ({state_1h.get('rsi', 0):.1f})")
+        rsi_l = state_1h.get('rsi') if isinstance(state_1h, dict) else None
+        if rsi_l is None:
+            reasons.append("RSI unavailable - مؤلفه RSI لحاظ نشد")
+        elif 50 < rsi_l < 70:
+            reasons.append(f"RSI در محدوده سالم صعودی ({rsi_l:.1f})")
         if ob and ob.get('pressure_score', 0) > 0:
             reasons.append(f"فشار خرید در Order Book: {ob.get('pressure', '')}")
         if ob and ob.get('bid_wall_distance_pct', 100) < 2 and ob.get('bid_wall_distance_pct', 100) > 0:
@@ -380,8 +389,11 @@ class SignalEngine:
             reasons.append("تقاطع نزولی MACD در تایم 15 دقیقه (تأیید ورود)")
         if state_1h.get('ema_cross_down'):
             reasons.append("تقاطع نزولی EMA20 و EMA50 در 1 ساعت")
-        if 30 < state_1h.get('rsi', 50) < 50:
-            reasons.append(f"RSI در محدوده نزولی ({state_1h.get('rsi', 0):.1f})")
+        rsi_s = state_1h.get('rsi') if isinstance(state_1h, dict) else None
+        if rsi_s is None:
+            reasons.append("RSI unavailable - مؤلفه RSI لحاظ نشد")
+        elif 30 < rsi_s < 50:
+            reasons.append(f"RSI در محدوده نزولی ({rsi_s:.1f})")
         if ob and ob.get('pressure_score', 0) < 0:
             reasons.append(f"فشار فروش در Order Book: {ob.get('pressure', '')}")
         if ob and ob.get('ask_wall_distance_pct', 100) < 2 and ob.get('ask_wall_distance_pct', 100) > 0:

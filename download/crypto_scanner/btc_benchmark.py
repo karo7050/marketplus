@@ -68,7 +68,7 @@ class BTCBenchmarkAnalyzer:
             price = float(last['close'])
             ema_fast = float(last['ema_fast']) if not np.isnan(last['ema_fast']) else price
             ema_slow = float(last['ema_slow']) if not np.isnan(last['ema_slow']) else price
-            rsi = float(last['rsi']) if not np.isnan(last['rsi']) else 50
+            rsi = float(last['rsi']) if not np.isnan(last['rsi']) else None  # صادقانه: None وقتی محاسبه نشد
             macd_diff = float(last['macd_diff']) if not np.isnan(last['macd_diff']) else 0
             vol_ratio = float(last['volume_ratio']) if not np.isnan(last['volume_ratio']) else 1
 

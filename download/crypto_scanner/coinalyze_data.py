@@ -9,7 +9,9 @@ Coinalyze Data Module
 - Liquidations
 - OHLCV با حجم خرید/فروش جداگانه
 
-API Key از کاربر: رایگان، 40 درخواست/دقیقه
+API Key فقط از متغیر محیطی COINALYZE_API_KEY خوانده می‌شود.
+بدون کلید: available=False و fallback خودکار Bybit اجرا می‌شود.
+(رایگان، 40 درخواست/دقیقه)
 """
 import requests
 import time
@@ -19,7 +21,8 @@ import os
 
 logger = logging.getLogger(__name__)
 
-API_KEY = os.environ.get('COINALYZE_API_KEY', '5ac34643-1e46-4018-8bee-62ba649f187b')
+# فقط از environment — کلید hardcode شده حذف شد (نشتی امنیتی)
+API_KEY = os.environ.get('COINALYZE_API_KEY', '').strip()
 BASE_URL = 'https://api.coinalyze.net/v1'
 
 # کش سیمبل‌ها
@@ -33,6 +36,8 @@ class CoinalyzeData:
     def _get_symbols() -> List[Dict]:
         """دریافت لیست سیمبل‌های فیوچرز"""
         global _symbol_cache
+        if not API_KEY:
+            return []
         if _symbol_cache is not None:
             return _symbol_cache
 
@@ -79,6 +84,10 @@ class CoinalyzeData:
         - Liquidations (24h)
         - Buy/Sell Volume (آخرین کندل)
         """
+        if not API_KEY:
+            # بدون API key داده‌ای نیست — fallback Bybit در فراخواننده اجرا می‌شود
+            return {'available': False, 'reason': 'COINALYZE_API_KEY not set'}
+
         symbol = CoinalyzeData.find_symbol(base)
         if not symbol:
             return {'available': False}
@@ -193,6 +202,8 @@ class CoinalyzeData:
         دریافت تاریخچه Open Interest
         برای تشخیص ورود/خروج پول
         """
+        if not API_KEY:
+            return []
         symbol = CoinalyzeData.find_symbol(base)
         if not symbol:
             return []
@@ -218,6 +229,8 @@ class CoinalyzeData:
         دریافت تاریخچه لیکوییداسیون
         برای تشخیص فشار خرید/فروش
         """
+        if not API_KEY:
+            return []
         symbol = CoinalyzeData.find_symbol(base)
         if not symbol:
             return []

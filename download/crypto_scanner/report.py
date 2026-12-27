@@ -234,8 +234,8 @@ class ReportGenerator:
                 structure.get('overall_structure', '-'),
                 f"1d:{trend.get('trend_dirs', {}).get('1d', '-')} / 4h:{trend.get('trend_dirs', {}).get('4h', '-')} / 1h:{trend.get('trend_dirs', {}).get('1h', '-')} / 15m:{trend.get('trend_dirs', {}).get('15m', '-')}",
                 ob.get('pressure', '-') if ob else '-',
-                round(state_1h.get('rsi', 0), 1) if isinstance(state_1h, dict) else '-',
-                round(state_15m.get('rsi', 0), 1) if isinstance(state_15m, dict) else '-',
+                (f"{state_1h.get('rsi'):.1f}" if isinstance(state_1h, dict) and isinstance(state_1h.get('rsi'), (int, float)) else '-'),
+                (f"{state_15m.get('rsi'):.1f}" if isinstance(state_15m, dict) and isinstance(state_15m.get('rsi'), (int, float)) else '-'),
                 round(state_1h.get('adx', 0), 1) if isinstance(state_1h, dict) else '-',
             ]
 

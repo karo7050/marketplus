@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   Menu,
   Activity,
 } from "lucide-react";
+import { api } from "@/lib/api";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -27,6 +28,73 @@ const NAV_ITEMS = [
   { href: "/signals", label: "Signals", icon: Signal },
   { href: "/news", label: "News", icon: Newspaper },
 ];
+
+/**
+ * Real connection status polled from /api/v1/health every 60s.
+ * ok -> LIVE (green) / degraded -> DEGRADED (amber) / fetch failure -> OFFLINE (red).
+ * Neutral "..." state only shows until the first poll resolves.
+ */
+type LiveStatus = "ok" | "degraded" | "offline" | null;
+
+const LIVE_META: Record<
+  Exclude<LiveStatus, null>,
+  { label: string; dot: string; text: string }
+> = {
+  ok: { label: "LIVE", dot: "bg-long", text: "text-long" },
+  degraded: { label: "DEGRADED", dot: "bg-amber-400", text: "text-amber-400" },
+  offline: { label: "OFFLINE", dot: "bg-destructive", text: "text-destructive" },
+};
+
+function LiveStatusBadge() {
+  const [status, setStatus] = useState<LiveStatus>(null);
+  const mountedRef = useRef(true);
+
+  const poll = useCallback(async () => {
+    try {
+      const health = await api.health();
+      if (!mountedRef.current) return;
+      setStatus(health.status === "ok" ? "ok" : "degraded");
+    } catch {
+      if (!mountedRef.current) return;
+      setStatus("offline");
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    // Defer the first poll to a macrotask so the effect body stays
+    // setState-free (react-hooks/set-state-in-effect).
+    const first = setTimeout(() => void poll(), 0);
+    const t = setInterval(() => void poll(), 60_000);
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [poll]);
+
+  const meta = status ? LIVE_META[status] : null;
+
+  return (
+    <span
+      className="hidden lg:inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs"
+      role="status"
+      aria-live="polite"
+      title="API health — polled every 60s"
+    >
+      <span
+        className={cn(
+          "size-1.5 rounded-full animate-pulse",
+          meta ? meta.dot : "bg-muted-foreground",
+        )}
+        aria-hidden="true"
+      />
+      <span className={cn("font-medium", meta ? meta.text : "text-muted-foreground")}>
+        {meta ? meta.label : "\u2026"}
+      </span>
+    </span>
+  );
+}
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
@@ -92,13 +160,7 @@ export function SiteHeader() {
 
         {/* Right side: live status (desktop) + mobile menu */}
         <div className="flex items-center gap-2">
-          <span
-            className="hidden lg:inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground"
-            aria-hidden="true"
-          >
-            <span className="size-1.5 rounded-full bg-primary animate-pulse" />
-            Live
-          </span>
+          <LiveStatusBadge />
 
           {/* Mobile menu */}
           <Sheet open={open} onOpenChange={setOpen}>

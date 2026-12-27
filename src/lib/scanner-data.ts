@@ -12,6 +12,17 @@
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
+import {
+  adx as adxIndicator,
+  atr as atrIndicator,
+  atrPct as atrPctIndicator,
+  bollinger as bollingerIndicator,
+  macd as macdIndicator,
+  rsi as rsiIndicator,
+  vwap as vwapIndicator,
+  type Candle,
+} from "./indicators";
+
 // ====== Types ======
 
 export interface MarketOverviewData {
@@ -50,6 +61,17 @@ export interface SignalRow {
   return_pct: number | null;
   created_at: string;
   settled_at: string | null;
+  // Optional per-signal metrics — added by a pending migration; the columns
+  // may NOT exist yet, so every access is defensive (select * + safe read).
+  adx?: number | null;
+  atr?: number | null;
+  atr_pct?: number | null;
+  rvol?: number | null;
+  oi_change_pct?: number | null;
+  funding_rate?: number | null;
+  liquidity_usd?: number | null;
+  breakout_flag?: boolean | null;
+  market_regime?: string | null;
 }
 
 export interface NewsRow {
@@ -75,12 +97,23 @@ export interface PerformanceData {
   avg_loss: number;
   profit_factor: number;
   max_drawdown: number;
+  // Additive settlement-aware counters (settlement engine writes
+  // result='WIN'|'LOSS'|'AMBIGUOUS', status='SETTLED'|'EXPIRED').
+  settled_count: number;
+  open_count: number;
+  expired_count: number;
+  ambiguous_count: number;
 }
 
 export interface CoinListRow extends SignalRow {
   price?: number | null;
   change_24h?: number | null;
   volume_24h?: number | null;
+  /** 24h coin change minus BTC 24h change (percentage points); null when either side is unavailable. */
+  vs_btc?: number | null;
+  // adx / atr / atr_pct / rvol / oi_change_pct / funding_rate /
+  // liquidity_usd / breakout_flag / market_regime are inherited from
+  // SignalRow (optional — populated only when the columns exist).
 }
 
 export interface CoinAnalysisData {
@@ -89,10 +122,35 @@ export interface CoinAnalysisData {
   price_source: string;
   rsi_1h: number | null;
   rsi_4h: number | null;
-  adx: number | null; // not stored by the scanner -> always null (honest)
-  atr: number | null; // not stored by the scanner -> always null (honest)
+  adx: number | null; // computed from 4h klines (Wilder ADX) — null on failure
+  atr: number | null; // computed from 4h klines (Wilder ATR) — null on failure
+  atr_pct?: number | null; // atr / last close * 100
   trend_1h: string | null;
   trend_4h: string | null;
+  // Additive computed indicators (null when the kline source is unreachable
+  // — the UI renders them as honest "Unavailable").
+  macd?: {
+    value: number;
+    signal: number;
+    hist: number;
+    /** UI-compatible aliases (coin page reads .macd / .histogram). */
+    macd: number;
+    histogram: number;
+  } | null;
+  vwap?: number | null; // 1h klines, UTC session anchored
+  bb?: { upper: number; mid: number; lower: number } | null; // 4h, 20/2
+  rsi_1d?: number | null; // daily context (computed from 1d klines)
+  trend_1d?: string | null;
+  /** Where each computed indicator came from; null = not available. */
+  indicators_source?: {
+    adx: string | null;
+    atr: string | null;
+    macd: string | null;
+    vwap: string | null;
+    bb: string | null;
+    rsi_1h: string | null;
+    rsi_4h: string | null;
+  };
   smc: {
     direction: string | null;
     score: number | null;
@@ -197,6 +255,32 @@ function parseReasons(v: unknown): string[] | null {
   return null;
 }
 
+/** Defensive numeric read: accepts number or numeric string, else null. */
+function optNum(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** Defensive boolean read (handles boolean, 0/1, "true"/"false"). */
+function optBool(v: unknown): boolean | null {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0;
+  if (v === "true") return true;
+  if (v === "false") return false;
+  return null;
+}
+
+/** Clamp a limit query param into 1..max (default fallback when invalid). */
+function clampLimit(v: unknown, fallback: number, max = 500): number {
+  const n = Math.trunc(Number(v));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(1, n));
+}
+
 function toIso(v: unknown): string {
   if (!v) return "";
   if (typeof v === "string") return v;
@@ -233,6 +317,17 @@ function formatSignalRow(row: Record<string, unknown>): SignalRow {
     return_pct: (row.return_pct as number) ?? null,
     created_at: toIso(row.created_at),
     settled_at: row.settled_at ? toIso(row.settled_at) : null,
+    // Optional metrics — safe reads: the columns may not exist yet and
+    // select * simply omits them (undefined -> null).
+    adx: optNum(row.adx),
+    atr: optNum(row.atr),
+    atr_pct: optNum(row.atr_pct),
+    rvol: optNum(row.rvol),
+    oi_change_pct: optNum(row.oi_change_pct),
+    funding_rate: optNum(row.funding_rate),
+    liquidity_usd: optNum(row.liquidity_usd),
+    breakout_flag: optBool(row.breakout_flag),
+    market_regime: typeof row.market_regime === "string" ? row.market_regime : null,
   };
 }
 
@@ -476,6 +571,265 @@ async function getTicker(symbol: string): Promise<Ticker | null> {
   return data;
 }
 
+// ====== Batched ticker map (ONE request for every USDT ticker) ======
+//
+// Primary: GET {binance.vision}/api/v3/ticker/24hr (no symbol param)
+//   -> returns ALL spot tickers in one response (verified via curl:
+//      804 USDT pairs; fields: symbol, lastPrice, priceChangePercent
+//      [% number as string], quoteVolume [quote-asset volume as string]).
+//      binance.vision is Binance's public market-data mirror and the only
+//      Binance host that reliably accepts Cloudflare Workers egress.
+// Secondary: Bybit GET /v5/market/tickers?category=spot
+//   -> all spot tickers in one request; fields: symbol, lastPrice,
+//      price24hPcnt (FRACTION — 0.0123 = +1.23%), turnover24h (quote volume).
+// Callers degrade gracefully: on total failure the map is empty and
+// coins() falls back to the per-coin chain below.
+
+interface TickerEntry {
+  price: number;
+  change24h: number | null; // percent
+  quoteVolume: number | null; // quote-asset (USD) volume
+}
+
+const tickerMapCache = new Map<string, { at: number; data: Map<string, TickerEntry> }>();
+const TICKER_MAP_TTL_MS = 60_000;
+
+function buildMapFromBinanceAllTickers(
+  arr: Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string; quoteVolume?: string }>,
+): Map<string, TickerEntry> {
+  const map = new Map<string, TickerEntry>();
+  for (const t of arr) {
+    const sym = typeof t.symbol === "string" ? t.symbol : "";
+    if (!sym.endsWith("USDT")) continue;
+    const price = parseFloat(t.lastPrice ?? "");
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const change = parseFloat(t.priceChangePercent ?? "");
+    const vol = parseFloat(t.quoteVolume ?? "");
+    map.set(`${sym.slice(0, -4)}/USDT`, {
+      price,
+      change24h: Number.isFinite(change) ? change : null,
+      quoteVolume: Number.isFinite(vol) ? vol : null,
+    });
+  }
+  return map;
+}
+
+function buildMapFromBybitAllTickers(
+  list: Array<{ symbol?: string; lastPrice?: string; price24hPcnt?: string; turnover24h?: string }>,
+): Map<string, TickerEntry> {
+  const map = new Map<string, TickerEntry>();
+  for (const t of list) {
+    const sym = typeof t.symbol === "string" ? t.symbol : "";
+    if (!sym.endsWith("USDT")) continue;
+    const price = parseFloat(t.lastPrice ?? "");
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const pc = parseFloat(t.price24hPcnt ?? "");
+    const vol = parseFloat(t.turnover24h ?? "");
+    map.set(`${sym.slice(0, -4)}/USDT`, {
+      price,
+      // Bybit reports the 24h change as a fraction (0.0123 = +1.23%)
+      change24h: Number.isFinite(pc) ? pc * 100 : null,
+      quoteVolume: Number.isFinite(vol) ? vol : null,
+    });
+  }
+  return map;
+}
+
+/**
+ * Map of "BASE/USDT" -> live ticker for EVERY listed USDT spot pair.
+ * One upstream request, cached 60s. Empty map on failure (callers fall
+ * back to the per-coin price chain).
+ */
+export async function getTickerMap(): Promise<Map<string, TickerEntry>> {
+  const cached = tickerMapCache.get("all");
+  const now = Date.now();
+  if (cached && now - cached.at < TICKER_MAP_TTL_MS) {
+    return cached.data;
+  }
+
+  let map = new Map<string, TickerEntry>();
+
+  // 1) Binance public market-data mirror (all tickers, one request).
+  for (const host of BINANCE_HOSTS) {
+    const res = await fetchWithTimeout(`${host}/api/v3/ticker/24hr`, 8000);
+    if (!res || !res.ok) continue;
+    try {
+      const arr = (await res.json()) as Array<{
+        symbol?: string;
+        lastPrice?: string;
+        priceChangePercent?: string;
+        quoteVolume?: string;
+      }>;
+      if (Array.isArray(arr)) {
+        map = buildMapFromBinanceAllTickers(arr);
+        if (map.size > 0) break;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  // 2) Bybit (all spot tickers, one request) — used when Binance is blocked.
+  if (map.size === 0) {
+    const res = await fetchWithTimeout(
+      "https://api.bybit.com/v5/market/tickers?category=spot",
+      8000,
+    );
+    if (res && res.ok) {
+      try {
+        const j = (await res.json()) as {
+          retCode?: number;
+          result?: { list?: Array<{ symbol?: string; lastPrice?: string; price24hPcnt?: string; turnover24h?: string }> };
+        };
+        if (j.retCode === 0 && Array.isArray(j.result?.list)) {
+          map = buildMapFromBybitAllTickers(j.result!.list!);
+        }
+      } catch {
+        /* fall through with an empty map */
+      }
+    }
+  }
+
+  tickerMapCache.set("all", { at: now, data: map });
+  return map;
+}
+
+// ====== Klines (for real server-side indicator computation) ======
+//
+// Primary:  Bybit v5 spot kline — GET /v5/market/kline?category=spot&symbol=BASEUSDT&interval=15|60|240|D&limit=N
+//           -> result.list = [startTime, open, high, low, close, volume, turnover], NEWEST first.
+// Fallback: Binance public mirror — GET {host}/api/v3/klines?symbol=BASEUSDT&interval=15m|1h|4h|1d&limit=N
+//           -> [openTime, open, high, low, close, volume, ...], oldest first.
+//           (Both field layouts verified via curl during development; rows are
+//           normalized and sorted ascending regardless of provider order.)
+
+export type KlineInterval = "15" | "60" | "240" | "D";
+
+export interface KlineResult {
+  source: string; // "bybit" | "binance.vision" | "binance"
+  candles: Candle[];
+}
+
+const klineCache = new Map<string, { at: number; data: KlineResult | null }>();
+const KLINE_TTL_MS = 60_000;
+
+const BYBIT_INTERVAL: Record<KlineInterval, string> = {
+  "15": "15",
+  "60": "60",
+  "240": "240",
+  D: "D",
+};
+
+const BINANCE_INTERVAL: Record<KlineInterval, string> = {
+  "15": "15m",
+  "60": "1h",
+  "240": "4h",
+  D: "1d",
+};
+
+function parseCandles(rows: unknown[][]): Candle[] {
+  const out: Candle[] = [];
+  for (const r of rows) {
+    if (!Array.isArray(r)) continue;
+    const time = optNum(r[0]);
+    const open = optNum(r[1]);
+    const high = optNum(r[2]);
+    const low = optNum(r[3]);
+    const close = optNum(r[4]);
+    const volume = optNum(r[5]);
+    if (time == null || open == null || high == null || low == null || close == null) {
+      continue;
+    }
+    out.push({
+      time: time < 1e11 ? time * 1000 : time, // unix seconds -> ms
+      open,
+      high,
+      low,
+      close,
+      volume: volume ?? 0,
+    });
+  }
+  // Normalize order to ascending time (Bybit ships newest-first).
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+/**
+ * Fetch spot klines for a base symbol (e.g. "BTC"). Bybit first, then the
+ * Binance public mirror. Cached per symbol+interval+limit for 60s; returns
+ * null when both providers fail (honest unavailability).
+ */
+export async function fetchKlines(
+  base: string,
+  interval: KlineInterval,
+  limit = 200,
+): Promise<KlineResult | null> {
+  const sym = `${base.toUpperCase().replace("/", "")}USDT`;
+  const key = `${sym}:${interval}:${limit}`;
+  const now = Date.now();
+  const cached = klineCache.get(key);
+  if (cached && now - cached.at < KLINE_TTL_MS) {
+    return cached.data;
+  }
+
+  let result: KlineResult | null = null;
+
+  // 1) Bybit v5 spot kline (free, no auth).
+  const bybit = await fetchWithTimeout(
+    `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${BYBIT_INTERVAL[interval]}&limit=${limit}`,
+    8000,
+  );
+  if (bybit && bybit.ok) {
+    try {
+      const j = (await bybit.json()) as {
+        retCode?: number;
+        result?: { list?: unknown[][] };
+      };
+      if (j.retCode === 0 && Array.isArray(j.result?.list) && j.result!.list!.length > 0) {
+        const candles = parseCandles(j.result!.list!);
+        if (candles.length > 0) result = { source: "bybit", candles };
+      }
+    } catch {
+      /* fall through to binance */
+    }
+  }
+
+  // 2) Binance public market-data mirror.
+  if (!result) {
+    for (const host of BINANCE_HOSTS) {
+      const res = await fetchWithTimeout(
+        `${host}/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${BINANCE_INTERVAL[interval]}&limit=${limit}`,
+        8000,
+      );
+      if (!res || !res.ok) continue;
+      try {
+        const arr = (await res.json()) as unknown[];
+        if (Array.isArray(arr) && arr.length > 0) {
+          const candles = parseCandles(arr as unknown[][]);
+          if (candles.length > 0) {
+            result = {
+              source: host.includes("binance.vision") ? "binance.vision" : "binance",
+              candles,
+            };
+            break;
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  // Cache successes AND failures (60s) so bursts never hammer upstreams.
+  klineCache.set(key, { at: now, data: result });
+  if (klineCache.size > 300) {
+    for (const [k, v] of klineCache) {
+      if (now - v.at > KLINE_TTL_MS * 10) klineCache.delete(k);
+    }
+  }
+  return result;
+}
+
 // ====== API ======
 
 export const scannerData = {
@@ -624,22 +978,44 @@ export const scannerData = {
       }
     }
 
-    // Enrich top 30 with live prices
-    const top = coins.slice(0, 30);
-    await Promise.all(
-      top.map(async (c) => {
-        const t = await getTicker(c.symbol).catch(() => null);
-        if (t) {
-          c.price = t.price;
-          c.change_24h = t.change24h;
-          c.volume_24h = t.quoteVolume;
-        } else {
-          c.price = null;
-          c.change_24h = null;
-          c.volume_24h = null;
-        }
-      }),
-    );
+    // Enrich EVERY row from a single batched ticker request (all USDT
+    // tickers in one upstream call, cached 60s). Only symbols missing from
+    // the batch map fall back to the per-coin chain (rare).
+    const map = await getTickerMap();
+    let btcChange = map.size > 0 ? (map.get("BTC/USDT")?.change24h ?? null) : null;
+
+    const missing: CoinListRow[] = [];
+    for (const c of coins) {
+      const t = map.get(c.symbol.toUpperCase());
+      if (t) {
+        c.price = t.price;
+        c.change_24h = t.change24h;
+        c.volume_24h = t.quoteVolume;
+      } else {
+        missing.push(c);
+      }
+    }
+    if (missing.length > 0) {
+      await Promise.all(
+        missing.map(async (c) => {
+          const t = await getTicker(c.symbol).catch(() => null);
+          c.price = t?.price ?? null;
+          c.change_24h = t?.change24h ?? null;
+          c.volume_24h = t?.quoteVolume ?? null;
+        }),
+      );
+    }
+    // BTC 24h change for vs_btc — from the batch map, or the per-coin
+    // chain when the map itself failed.
+    if (btcChange == null) {
+      btcChange = (await getTicker("BTCUSDT").catch(() => null))?.change24h ?? null;
+    }
+    // vs_btc = coin 24h change minus BTC 24h change (percentage points);
+    // null when either side is unavailable (honest, never 0).
+    for (const c of coins) {
+      c.vs_btc =
+        c.change_24h != null && btcChange != null ? c.change_24h - btcChange : null;
+    }
 
     return { coins, count: coins.length };
   },
@@ -649,14 +1025,10 @@ export const scannerData = {
     const fullSymbol = sym.includes("/") ? sym : `${sym}/USDT`;
     const base = sym.split("/")[0];
 
-    const ticker = await getTicker(fullSymbol);
-    const price = ticker ? ticker.price : null;
-
-    let row: Record<string, unknown> | null = null;
-    let deriv: Record<string, unknown> | null = null;
-
     const sb = getSupabase();
-    if (sb) {
+
+    const fetchSignalRow = async (): Promise<Record<string, unknown> | null> => {
+      if (!sb) return null;
       try {
         const sigRes = await sb
           .from("signals")
@@ -665,8 +1037,15 @@ export const scannerData = {
           .order("created_at", { ascending: false })
           .limit(1)
           .maybeSingle();
-        if (sigRes.data) row = sigRes.data as Record<string, unknown>;
+        return (sigRes.data as Record<string, unknown>) ?? null;
+      } catch {
+        return null;
+      }
+    };
 
+    const fetchDerivRow = async (): Promise<Record<string, unknown> | null> => {
+      if (!sb) return null;
+      try {
         const derivRes = await sb
           .from("derivatives")
           .select("*")
@@ -674,19 +1053,80 @@ export const scannerData = {
           .order("created_at", { ascending: false })
           .limit(1)
           .maybeSingle();
-        if (derivRes.data) deriv = derivRes.data as Record<string, unknown>;
+        return (derivRes.data as Record<string, unknown>) ?? null;
       } catch {
-        /* honest nulls */
+        return null;
       }
-    }
+    };
 
-    const rsi1 = (row?.rsi_1h as number) ?? null;
-    const rsi4 = (row?.rsi_4h as number) ?? null;
+    // Live ticker + DB rows + multi-timeframe klines, all in parallel.
+    // 1h -> MACD / VWAP / RSI recompute; 4h -> ADX / ATR / Bollinger;
+    // 1d -> daily RSI context. 15m is intentionally skipped to control
+    // latency; every kline response is cached 60s, so warm calls are fast.
+    const [ticker, k1h, k4h, k1d, row, deriv] = await Promise.all([
+      getTicker(fullSymbol),
+      fetchKlines(base, "60").catch(() => null),
+      fetchKlines(base, "240").catch(() => null),
+      fetchKlines(base, "D").catch(() => null),
+      fetchSignalRow(),
+      fetchDerivRow(),
+    ]);
+    const price = ticker ? ticker.price : null;
+
+    // ----- Real server-side indicator computation (honest nulls) -----
+    const closes1h = k1h ? k1h.candles.map((c) => c.close) : [];
+    const closes4h = k4h ? k4h.candles.map((c) => c.close) : [];
+    const closes1d = k1d ? k1d.candles.map((c) => c.close) : [];
+
+    const adxVal = k4h ? adxIndicator(k4h.candles, 14) : null;
+    const atrVal = k4h ? atrIndicator(k4h.candles, 14) : null;
+    const atrPctVal = k4h ? atrPctIndicator(k4h.candles, 14) : null;
+    const macdVal = closes1h.length > 0 ? macdIndicator(closes1h, 12, 26, 9) : null;
+    const vwapVal = k1h ? vwapIndicator(k1h.candles) : null;
+    const bbVal = closes4h.length >= 20 ? bollingerIndicator(closes4h, 20, 2) : null;
+
+    const dbRsi1 = (row?.rsi_1h as number) ?? null;
+    const dbRsi4 = (row?.rsi_4h as number) ?? null;
+    const rsi1Computed = closes1h.length >= 15 ? rsiIndicator(closes1h, 14) : null;
+    const rsi4Computed = closes4h.length >= 15 ? rsiIndicator(closes4h, 14) : null;
+    const rsi1dComputed = closes1d.length >= 15 ? rsiIndicator(closes1d, 14) : null;
+
+    // Prefer the scanner's stored RSI; recompute from klines ONLY when the
+    // DB value is missing (honest recompute — the provider is disclosed in
+    // indicators_source).
+    const effRsi1 = dbRsi1 ?? rsi1Computed;
+    const effRsi4 = dbRsi4 ?? rsi4Computed;
+
+    const src4 = k4h?.source ?? null;
+    const src1 = k1h?.source ?? null;
+    const indicators_source = {
+      adx: adxVal != null && src4 ? `computed from ${src4} 4h klines` : null,
+      atr: atrVal != null && src4 ? `computed from ${src4} 4h klines` : null,
+      macd: macdVal != null && src1 ? `computed from ${src1} 1h klines` : null,
+      vwap:
+        vwapVal != null && src1
+          ? `computed from ${src1} 1h klines (UTC session)`
+          : null,
+      bb: bbVal != null && src4 ? `computed from ${src4} 4h klines` : null,
+      rsi_1h:
+        dbRsi1 != null
+          ? "scanner db"
+          : rsi1Computed != null && src1
+            ? `computed from ${src1} 1h klines`
+            : null,
+      rsi_4h:
+        dbRsi4 != null
+          ? "scanner db"
+          : rsi4Computed != null && src4
+            ? `computed from ${src4} 4h klines`
+            : null,
+    };
+
     const direction = (row?.direction as string) ?? null;
     const confidence = (row?.confidence as number) ?? null;
 
-    // Trend labels are derived ONLY from stored RSI values. If RSI is not
-    // stored for a timeframe we honestly report null instead of guessing.
+    // Trend labels derive from the effective RSI values (scanner db when
+    // present, otherwise the honest kline recompute). Null stays null.
     const trend = (rsi: number | null): string | null => {
       if (rsi == null || !Number.isFinite(rsi)) return null;
       if (rsi > 55) return "BULLISH";
@@ -701,14 +1141,31 @@ export const scannerData = {
       symbol: fullSymbol,
       price,
       price_source: ticker?.source ?? "none",
-      rsi_1h: rsi1,
-      rsi_4h: rsi4,
-      // The scanner does not persist ADX/ATR to Supabase; report them as
-      // unavailable instead of inventing values.
-      adx: null,
-      atr: null,
-      trend_1h: trend(rsi1),
-      trend_4h: trend(rsi4),
+      rsi_1h: effRsi1,
+      rsi_4h: effRsi4,
+      // Computed from live 4h klines (null when the kline provider is
+      // unreachable — never fabricated).
+      adx: adxVal,
+      atr: atrVal,
+      atr_pct: atrPctVal,
+      trend_1h: trend(effRsi1),
+      trend_4h: trend(effRsi4),
+      // Additive computed indicators; macd carries both the {value,signal,hist}
+      // shape and the legacy {macd,signal,histogram} aliases the coin page reads.
+      macd: macdVal
+        ? {
+            value: macdVal.value,
+            signal: macdVal.signal,
+            hist: macdVal.hist,
+            macd: macdVal.value,
+            histogram: macdVal.hist,
+          }
+        : null,
+      vwap: vwapVal,
+      bb: bbVal,
+      rsi_1d: rsi1dComputed,
+      trend_1d: trend(rsi1dComputed),
+      indicators_source,
       smc: {
         direction: direction ? direction.toUpperCase() : null,
         score: num(confidence) === null ? null : Math.round((confidence as number) * 100),
@@ -728,15 +1185,22 @@ export const scannerData = {
     };
   },
 
-  signals: async (limit = 20): Promise<SignalRow[]> => {
+  signals: async (
+    limit = 20,
+    status: "ACTIVE" | "SETTLED" | "EXPIRED" | "ALL" = "ALL",
+  ): Promise<SignalRow[]> => {
     const sb = getSupabase();
     if (!sb) return [];
 
-    const { data, error } = await sb
+    let query = sb
       .from("signals")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(limit);
+      .limit(clampLimit(limit, 20));
+    if (status !== "ALL") {
+      query = query.eq("status", status);
+    }
+    const { data, error } = await query;
 
     if (error || !data) {
       if (error) console.error("[scanner-data] signals query error:", error.message);
@@ -745,15 +1209,17 @@ export const scannerData = {
     return data.map((row) => formatSignalRow(row as Record<string, unknown>));
   },
 
-  activeSignals: async (): Promise<SignalRow[]> => {
+  activeSignals: async (limit = 500): Promise<SignalRow[]> => {
     const sb = getSupabase();
     if (!sb) return [];
 
+    // Bounded by default (500) — the active set previously grew unbounded.
     const { data, error } = await sb
       .from("signals")
       .select("*")
       .eq("status", "ACTIVE")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .limit(clampLimit(limit, 500));
 
     if (error || !data) {
       if (error) console.error("[scanner-data] activeSignals query error:", error.message);
@@ -783,11 +1249,12 @@ export const scannerData = {
     const sb = getSupabase();
     if (!sb) return [];
 
+    // Clamped here too — the /news route passes the raw query param through.
     const { data, error } = await sb
       .from("news")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(limit);
+      .limit(clampLimit(limit, 20, 200));
 
     if (error || !data) {
       if (error) console.error("[scanner-data] news query error:", error.message);
@@ -806,51 +1273,99 @@ export const scannerData = {
       avg_loss: 0,
       profit_factor: 0,
       max_drawdown: 0,
+      settled_count: 0,
+      open_count: 0,
+      expired_count: 0,
+      ambiguous_count: 0,
     };
 
     const sb = getSupabase();
     if (!sb) return empty;
 
-    const { data, error } = await sb
-      .from("signals")
-      .select("result,return_pct,status")
-      .not("result", "is", null);
+    // Read defensively: the settlement engine writes result/status/return_pct/
+    // settled_at; we do not assume any other column exists, so select * and
+    // filter in-process instead of a narrow select list that could error on
+    // a schema mismatch.
+    const { data, error } = await sb.from("signals").select("*");
 
     if (error || !data) {
       if (error) console.error("[scanner-data] performance query error:", error.message);
       return empty;
     }
 
-    const filtered = data.filter((d) => d.result !== null);
-    const total = filtered.length;
-    const wins = filtered.filter((d) => d.result === "WIN").length;
-    const losses = filtered.filter((d) => d.result === "LOSS").length;
-    const settled = wins + losses;
-    const winRate = settled > 0 ? wins / settled : 0;
-    const winReturns = filtered
-      .filter((d) => d.result === "WIN")
-      .map((d) => d.return_pct ?? 0);
-    const lossReturns = filtered
-      .filter((d) => d.result === "LOSS")
-      .map((d) => Math.abs(d.return_pct ?? 0));
-    const avgWin = winReturns.length > 0 ? winReturns.reduce((a, b) => a + b, 0) / winReturns.length : 0;
-    const avgLossAbs = lossReturns.length > 0 ? lossReturns.reduce((a, b) => a + b, 0) / lossReturns.length : 0;
-    const profitFactor =
-      avgLossAbs > 0 && losses > 0
-        ? (avgWin * wins) / (avgLossAbs * losses)
-        : wins > 0
-          ? 999
-          : 0;
+    const num = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
 
+    // Only SETTLED rows enter the win/loss math. AMBIGUOUS results are
+    // excluded from wins/losses; EXPIRED rows never enter the win-rate
+    // denominator (counted separately below).
+    const settledRows = data.filter((d) => d.status === "SETTLED");
+    const winRows = settledRows.filter((d) => d.result === "WIN");
+    const lossRows = settledRows.filter((d) => d.result === "LOSS");
+    const ambiguousCount = settledRows.filter((d) => d.result === "AMBIGUOUS").length;
+
+    const decided = winRows.length + lossRows.length;
+    const winRate = decided > 0 ? winRows.length / decided : 0;
+
+    const winReturns = winRows
+      .map((d) => num(d.return_pct))
+      .filter((v): v is number => v != null);
+    const lossReturns = lossRows
+      .map((d) => num(d.return_pct))
+      .filter((v): v is number => v != null);
+    const avgWin =
+      winReturns.length > 0
+        ? winReturns.reduce((a, b) => a + b, 0) / winReturns.length
+        : 0;
+    // LOSS return_pct values are negative — keep the historical negative sign.
+    const avgLoss =
+      lossReturns.length > 0
+        ? lossReturns.reduce((a, b) => a + b, 0) / lossReturns.length
+        : 0;
+
+    // Profit factor: gross profit / |gross loss| over decided returns;
+    // 0 unless both sides exist.
+    const decidedReturns = [...winReturns, ...lossReturns];
+    const posSum = decidedReturns.filter((v) => v > 0).reduce((a, b) => a + b, 0);
+    const negSum = decidedReturns.filter((v) => v < 0).reduce((a, b) => a + b, 0);
+    const profitFactor = posSum > 0 && negSum < 0 ? posSum / Math.abs(negSum) : 0;
+
+    // Max drawdown: cumulative equity curve (percentage points) built from
+    // the settled return_pct sequence ordered by settled_at (fallback
+    // created_at); maxDD = max(running peak - equity), 0 when never negative.
+    const tsOf = (d: Record<string, unknown>): number => {
+      const s = Date.parse(typeof d.settled_at === "string" ? d.settled_at : "");
+      if (Number.isFinite(s)) return s;
+      const c = Date.parse(typeof d.created_at === "string" ? d.created_at : "");
+      return Number.isFinite(c) ? c : 0;
+    };
+    const timeline = [...winRows, ...lossRows]
+      .sort((a, b) => tsOf(a as Record<string, unknown>) - tsOf(b as Record<string, unknown>));
+    let equity = 0;
+    let peak = 0;
+    let maxDrawdown = 0;
+    for (const d of timeline) {
+      equity += num((d as Record<string, unknown>).return_pct) ?? 0;
+      if (equity > peak) peak = equity;
+      const dd = peak - equity;
+      if (dd > maxDrawdown) maxDrawdown = dd;
+    }
+
+    // total_signals keeps its UI meaning ("Based on N settled signals").
+    const settledCount = settledRows.length;
     return {
-      total_signals: total,
-      wins,
-      losses,
+      total_signals: settledCount,
+      wins: winRows.length,
+      losses: lossRows.length,
       win_rate: winRate,
       avg_win: avgWin,
-      avg_loss: -avgLossAbs,
+      avg_loss: avgLoss,
       profit_factor: profitFactor,
-      max_drawdown: 0,
+      max_drawdown: maxDrawdown > 0 ? maxDrawdown : 0,
+      settled_count: settledCount,
+      open_count: data.filter((d) => d.status === "ACTIVE").length,
+      expired_count: data.filter((d) => d.status === "EXPIRED").length,
+      ambiguous_count: ambiguousCount,
     };
   },
 };
