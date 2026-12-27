@@ -46,10 +46,14 @@ logger = logging.getLogger(__name__)
 
 
 def _run_settlement_safely():
-    """تسویه سیگنال‌ها (WIN/LOSS/AMBIGUOUS/EXPIRED) — هرگز نباید مانیتور را بشکند."""
+    """تسویه سیگنال‌ها (WIN/LOSS/AMBIGUOUS/EXPIRED) — هرگز نباید مانیتور را بشکند.
+    2026-12-27: با فاصله‌های ۴–۷ ساعته‌ای که GitHub Actions در cron ساعتی می‌اندازد،
+    سقف 60 در هر اجرا عقب‌ماندگی ACTIVE می‌ساخت (۲۲ سیگنال تا ۱۶ ساعت پس از برخورد
+    TP/SL هنوز ACTIVE بودند). سقف به 200 افزایش یافت تا عقب‌ماندگی بین دو اجرا تخلیه شود
+    (~1.5s برای هر سیگنال ⇒ حدود ۵ دقیقه، در محدوده زمانی جاب مطمئن است)."""
     try:
         import settle_signals
-        summary = settle_signals.run_settlement(limit_per_run=60)
+        summary = settle_signals.run_settlement(limit_per_run=200)
         logger.info(f"Settlement summary: {summary}")
         return summary
     except Exception as e:

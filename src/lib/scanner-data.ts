@@ -400,6 +400,16 @@ interface Ticker {
 
 const BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"];
 
+const OKX_INTERVAL: Record<KlineInterval, string> = {
+  "15": "15m",
+  "60": "1H",
+  "240": "4H",
+  D: "1D",
+};
+// OKX /market/candles caps limit at 300 rows per request.
+const OKX_MAX_LIMIT = 300;
+const OKX_HOSTS = ["https://www.okx.com", "https://aws.okx.com"];
+
 // Simple in-process cache so dashboard bursts do not hammer upstream APIs.
 // (A single Worker isolate reuses this; misses simply fetch again.)
 const tickerCache = new Map<string, { at: number; data: Ticker | null }>();
@@ -794,9 +804,9 @@ function parseCandles(rows: unknown[][]): Candle[] {
 }
 
 /**
- * Fetch spot klines for a base symbol (e.g. "BTC"). Bybit first, then the
- * Binance public mirror. Cached per symbol+interval+limit for 60s; returns
- * null when both providers fail (honest unavailability).
+ * Fetch spot klines for a base symbol (e.g. "BTC"). Bybit first, then OKX,
+ * then the Binance public mirror. Cached per symbol+interval+limit for 60s;
+ * returns null when all providers fail (honest unavailability).
  */
 export async function fetchKlines(
   base: string,
@@ -833,7 +843,41 @@ export async function fetchKlines(
     }
   }
 
-  // 2) Binance public market-data mirror.
+  // 2) OKX public candles (free, no auth). Added 2026-12-27: Bybit started
+  //    blocking Cloudflare-worker IPs on the kline endpoint while tickers kept
+  //    working, and Binance rejects workers in several regions — with both
+  //    down the chart honestly showed "unavailable" for every symbol. OKX
+  //    public market data accepts cloud egress and restores the chain.
+  if (!result) {
+    const okxLimit = Math.min(limit, OKX_MAX_LIMIT);
+    const okxInstId = `${sym.slice(0, -4)}-USDT`;
+    for (const host of OKX_HOSTS) {
+      const res = await fetchWithTimeout(
+        `${host}/api/v5/market/candles?instId=${encodeURIComponent(okxInstId)}&bar=${OKX_INTERVAL[interval]}&limit=${okxLimit}`,
+        8000,
+      );
+      if (!res || !res.ok) continue;
+      try {
+        const j = (await res.json()) as {
+          code?: string;
+          data?: unknown[][];
+        };
+        if (j.code === "0" && Array.isArray(j.data) && j.data.length > 0) {
+          // OKX row: [ts, o, h, l, c, vol, volC, ...] newest-first — same
+          // column order as parseCandles expects; it re-sorts ascending.
+          const candles = parseCandles(j.data);
+          if (candles.length > 0) {
+            result = { source: "okx", candles };
+            break;
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  // 3) Binance public market-data mirror.
   if (!result) {
     for (const host of BINANCE_HOSTS) {
       const res = await fetchWithTimeout(

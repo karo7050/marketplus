@@ -44,6 +44,38 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Signal dedup window: same symbol+direction re-signaled inside this window is
+# NOT persisted again. Verified 2026-12-27: 67 of 172 signals in the last 48h
+# were re-issued within 60 minutes of the same symbol+direction (some coins
+# received 10+ clustered signals), which corrupts win-rate stats and overlaps
+# real exposure. Fail-open: any dedup error never blocks a new signal.
+DEDUP_WINDOW_MINUTES = 90
+
+
+def _has_recent_signal(symbol: str, direction: str) -> bool:
+    """True when the same symbol+direction was already signaled inside the
+    dedup window (Supabase lookup). Fail-open: on any error returns False."""
+    try:
+        from datetime import datetime, timedelta, timezone
+        from supabase_client import get_supabase_db
+        sb = get_supabase_db()
+        if not getattr(sb, "enabled", False):
+            return False
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(minutes=DEDUP_WINDOW_MINUTES)).isoformat()
+        res = (
+            sb._client.table("signals")
+            .select("id")
+            .eq("symbol", symbol)
+            .eq("direction", direction)
+            .gte("created_at", cutoff)
+            .limit(1)
+            .execute()
+        )
+        return bool(res.data)
+    except Exception:
+        return False
+
 
 def _scanlog_start(run_id: str):
     """ثبت شروع اسکن در جدول scan_log (Supabase) - هرگز اسکن را نمی‌شکند"""
@@ -257,6 +289,14 @@ def _run_impl(run_id: str):
     # 8. ثبت در memory
     for d in decisions:
         if d.decision in [Decision.LONG, Decision.SHORT] and d.entry_price > 0:
+            # ددوپ: همان symbol+direction در پنجره کوتاه ثبت مجدد نشود
+            if _has_recent_signal(d.symbol, d.decision.value):
+                logger.info(
+                    f"  ⏭ {d.symbol} {d.decision.value}: سیگنال مشابه در "
+                    f"{DEDUP_WINDOW_MINUTES} دقیقه اخیر موجود است — ثبت تکراری حذف شد"
+                )
+                continue
+
             scanner.memory.add_decision(
                 symbol=d.symbol,
                 direction=d.decision.value,
