@@ -80,6 +80,18 @@ export async function POST(request: Request) {
     if (result.success) {
       // Read current signal count from Supabase to return in response
       const stats = await readSignalStats();
+      if (result.alreadyRunning) {
+        console.log(
+          "[scan/run] skipped dispatch — a scan is already queued/running",
+        );
+        return jsonCors({
+          status: "already_running",
+          ...stats,
+          message:
+            "A scan is already queued or running on GitHub Actions — no duplicate dispatched.",
+          workflow_url: result.workflow_url,
+        });
+      }
       console.log("[scan/run] dispatch ok", JSON.stringify({ repo: GITHUB_REPO }));
       return jsonCors({
         status: "triggered",
@@ -131,8 +143,44 @@ async function triggerGitHubActionsScan(
   success: boolean;
   status?: number;
   workflow_url?: string;
+  alreadyRunning?: boolean;
 }> {
   try {
+    // Distributed guard (works across all Worker isolates): GitHub itself
+    // knows whether a scan run is queued/in progress. The in-memory rate
+    // limiter is per-isolate, so this authoritative check is what actually
+    // prevents redundant Actions minutes.
+    const statusUrl = `https://api.github.com/repos/${githubRepo}/actions/workflows/crypto-scanner.yml/runs?per_page=15`;
+    try {
+      const st = await fetch(statusUrl, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "MarketPlus-Worker/2.1",
+          Authorization: `Bearer ${githubToken}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        cache: "no-store",
+      });
+      if (st.ok) {
+        const json = (await st.json()) as {
+          workflow_runs?: { status?: string }[];
+        };
+        const active = (json.workflow_runs ?? []).some(
+          (r) => r.status === "queued" || r.status === "in_progress",
+        );
+        if (active) {
+          return {
+            success: true,
+            alreadyRunning: true,
+            workflow_url: `https://github.com/${githubRepo}/actions`,
+          };
+        }
+      }
+      // Status probe failed -> fall through to the dispatch attempt.
+    } catch {
+      /* probe errors must not block the dispatch */
+    }
+
     const url = `https://api.github.com/repos/${githubRepo}/actions/workflows/crypto-scanner.yml/dispatches`;
     const res = await fetch(url, {
       method: "POST",
