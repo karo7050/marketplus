@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 
 from nacl.public import PublicKey, SealedBox
 
-REPO = "karo7050/crypto-scanner"
+REPO = "karo7050/marketplus"
 
 
 def get_gh_token() -> str:
