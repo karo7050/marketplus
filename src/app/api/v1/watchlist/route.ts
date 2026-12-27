@@ -1,4 +1,5 @@
 import { jsonCors, optionsCors } from "@/lib/cors";
+import { rateLimit } from "@/lib/rate-limit";
 import {
   listWatchlist,
   addWatchlist,
@@ -26,14 +27,21 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  // Public write endpoint — throttle abusive bursts (10 adds per minute/IP).
+  if (!rateLimit(request, "watchlist-post", 10, 60_000)) {
+    return jsonCors(
+      { ok: false, error: "Too many requests — slow down" },
+      { status: 429 },
+    );
+  }
   try {
     const body = (await request.json()) as Partial<WatchlistInput>;
-    if (!body?.symbol) {
+    if (!body?.symbol || typeof body.symbol !== "string") {
       return jsonCors({ error: "symbol is required" }, { status: 400 });
     }
     const result = await addWatchlist({
       symbol: String(body.symbol),
-      direction: body.direction ? String(body.direction) : undefined,
+      direction: typeof body.direction === "string" ? body.direction : undefined,
       entry_price:
         typeof body.entry_price === "number" ? body.entry_price : null,
       stop_loss: typeof body.stop_loss === "number" ? body.stop_loss : null,
@@ -48,10 +56,16 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  if (!rateLimit(request, "watchlist-delete", 20, 60_000)) {
+    return jsonCors(
+      { ok: false, error: "Too many requests — slow down" },
+      { status: 429 },
+    );
+  }
   try {
     const url = new URL(request.url);
     const id = parseInt(url.searchParams.get("id") || "", 10);
-    if (!Number.isFinite(id)) {
+    if (!Number.isFinite(id) || id <= 0) {
       return jsonCors({ error: "id query param is required" }, { status: 400 });
     }
     const result = await removeWatchlist(id);

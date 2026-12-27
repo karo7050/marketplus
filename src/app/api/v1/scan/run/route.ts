@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import fs from "node:fs";
 import { jsonCors, optionsCors } from "@/lib/cors";
+import { rateLimit } from "@/lib/rate-limit";
 
 const execFileAsync = promisify(execFile);
 
@@ -53,7 +54,21 @@ export async function OPTIONS() {
   return optionsCors();
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  // Each dispatch starts a paid-minutes GitHub Actions run, so this public
+  // endpoint is strictly throttled: 1 scan per 3 minutes per client IP
+  // (the hourly workflow already keeps data fresh; the button is manual).
+  if (!rateLimit(request, "scan-run", 1, 3 * 60_000)) {
+    return jsonCors(
+      {
+        status: "rate_limited",
+        ...EMPTY_STATS,
+        message: "Scan dispatch is rate limited — try again in a few minutes.",
+        hint: "The Scanner Agent already runs automatically every 4 hours (and hourly monitor refreshes the watchlist).",
+      },
+      { status: 429 },
+    );
+  }
   // Read env vars inside the request handler so the Cloudflare bindings are
   // populated (process.env is empty during global-scope initialization).
   const GITHUB_REPO = process.env.GITHUB_REPO || "karo7050/crypto-scanner";

@@ -42,8 +42,17 @@ const NAV_ITEMS = [
 /**
  * Global coin search — one shared coins request, client-side filtering over
  * symbol + name, keyboard navigation (Enter = top match, / focuses).
+ * variant "desktop" renders hidden on mobile (the header copy); variant
+ * "sheet" renders full-width inside the mobile navigation drawer so mobile
+ * users can search coins too.
  */
-function GlobalSearch() {
+function GlobalSearch({
+  variant = "desktop",
+  onNavigate,
+}: {
+  variant?: "desktop" | "sheet";
+  onNavigate?: () => void;
+}) {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [coins, setCoins] = useState<CoinRow[] | null>(null);
@@ -105,11 +114,19 @@ function GlobalSearch() {
   const go = (symbol: string) => {
     setOpen(false);
     setQuery("");
+    onNavigate?.();
     router.push(`/coin/${symbol}`);
   };
 
   return (
-    <div ref={boxRef} className="relative hidden md:block">
+    <div
+      ref={boxRef}
+      className={cn(
+        "relative",
+        variant === "desktop" && "hidden md:block",
+        variant === "sheet" && "px-2",
+      )}
+    >
       <Search
         className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
         aria-hidden="true"
@@ -142,7 +159,11 @@ function GlobalSearch() {
         }}
         placeholder="Search coins… (/)"
         aria-label="Search coins"
-        className="h-9 w-56 rounded-md border border-border bg-card pl-8 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60 lg:w-64"
+        className={cn(
+          "h-9 rounded-md border border-border bg-card pl-8 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60",
+          variant === "desktop" && "w-56 lg:w-64",
+          variant === "sheet" && "w-full",
+        )}
       />
       {open && (query.trim() || error) && (
         <div className="absolute left-0 right-0 top-10 z-50 overflow-hidden rounded-md border border-border bg-popover shadow-lg">
@@ -361,6 +382,14 @@ export function SiteHeader() {
                   </span>
                 </SheetTitle>
               </SheetHeader>
+              <div className="mt-2">
+                {/* Mobile coin search — desktop-only search left mobile users
+                    without any way to find a coin (bug fix). */}
+                <GlobalSearch
+                  variant="sheet"
+                  onNavigate={() => setOpen(false)}
+                />
+              </div>
               <div className="mt-4 flex flex-col gap-1 px-2">
                 <NavLinks onNavigate={() => setOpen(false)} />
               </div>

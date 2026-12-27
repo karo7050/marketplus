@@ -356,21 +356,55 @@ export async function addWatchlist(
   const sb = getSupabase();
   if (!sb) return { ok: false, error: "Supabase not configured" };
 
+  // Hard cap: a public, unauthenticated write endpoint must not be able to
+  // flood the table. 60 tracked coins is far beyond any real use.
+  try {
+    const { count } = await sb
+      .from("watchlist")
+      .select("id", { count: "exact", head: true });
+    if (typeof count === "number" && count >= 60) {
+      return {
+        ok: false,
+        error: "Watchlist is full (60 coins max) — remove one first",
+      };
+    }
+  } catch {
+    /* count probe is best-effort; the write below is still validated */
+  }
+
   const symbol = input.symbol.trim().toUpperCase().split("/")[0];
   if (!symbol || !/^[A-Z0-9]{1,15}$/.test(symbol)) {
     return { ok: false, error: "Invalid symbol" };
+  }
+  // Reject symbols that do not exist on the exchange (when the ticker map
+  // is reachable). Honest failure — no junk rows in a public table.
+  try {
+    const map = await getTickerMap();
+    if (map.size > 0 && !map.has(`${symbol}/USDT`)) {
+      return { ok: false, error: `${symbol} is not a tradable USDT pair` };
+    }
+  } catch {
+    /* ticker unavailable — fall back to format validation only */
   }
   const direction = (input.direction || "WATCH").toUpperCase();
   if (!["LONG", "SHORT", "WATCH"].includes(direction)) {
     return { ok: false, error: "direction must be LONG | SHORT | WATCH" };
   }
+  // Prices must be real finite positive numbers (JSON can carry Infinity
+  // via 1e999 and NaN-ish junk from hand-crafted requests).
+  const numOrNull = (v: number | null | undefined): number | null => {
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+    return v;
+  };
+  const entryPrice = numOrNull(input.entry_price);
+  const stopLoss = numOrNull(input.stop_loss);
 
   const now = new Date().toISOString();
   const row = {
     symbol: `${symbol}/USDT`,
     direction,
-    entry_price: input.entry_price ?? null,
-    stop_loss: input.stop_loss ?? null,
+    entry_price: entryPrice,
+    stop_loss: stopLoss,
     status: "WATCHING",
     added_at: now,
     last_update: now,
