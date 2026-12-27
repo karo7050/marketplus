@@ -10,8 +10,10 @@ import {
   Flame,
   AlertTriangle,
   Info,
+  Languages,
 } from "lucide-react";
 import type { NewsItem } from "@/types";
+import type { NewsLang } from "@/hooks/use-news-language";
 import { timeAgo, parseListField } from "@/lib/format";
 
 const IMPACT_META: Record<
@@ -35,7 +37,13 @@ const DIRECTION_META: Record<
   NEUTRAL: { tone: "text-muted-foreground", label: "Neutral", icon: Minus },
 };
 
-export function NewsCard({ item }: { item: NewsItem }) {
+export function NewsCard({
+  item,
+  lang = "en",
+}: {
+  item: NewsItem;
+  lang?: NewsLang;
+}) {
   const direction = (item.direction || "neutral").toUpperCase();
   const impact = (item.impact || "LOW").toUpperCase();
   const impactMeta = IMPACT_META[impact] || IMPACT_META.LOW;
@@ -44,6 +52,17 @@ export function NewsCard({ item }: { item: NewsItem }) {
   const ImpactIcon = impactMeta.icon;
   const DirIcon = dirMeta.icon;
   const keywords = parseListField(item.keywords);
+
+  // Bilingual display. In FA mode the Persian title leads (RTL) and the English
+  // original becomes the secondary line. When no Persian translation exists we
+  // honestly fall back to the English title with an explicit "FA unavailable"
+  // tag instead of pretending a translation is shown.
+  const faTitle = (item.title_fa || "").trim();
+  const enTitle = item.title;
+  const faMode = lang === "fa";
+  const primaryTitle = faMode && faTitle ? faTitle : enTitle;
+  const secondaryTitle = faMode && faTitle ? enTitle : faMode ? null : faTitle;
+  const showFaUnavailable = faMode && !faTitle;
 
   // Without a link the card is plain content: non-interactive (no hover
   // state, no pointer cursor, no title color shift). With a link it keeps
@@ -95,18 +114,27 @@ export function NewsCard({ item }: { item: NewsItem }) {
           className={cn(
             "text-sm font-semibold leading-snug text-foreground",
             hasLink && "group-hover:text-primary",
+            faMode && faTitle && "text-[13px] leading-relaxed",
           )}
+          dir={faMode && faTitle ? "rtl" : undefined}
+          lang={faMode && faTitle ? "fa" : undefined}
         >
-          {item.title}
+          {primaryTitle}
         </h3>
-        {item.title_fa && (
+        {secondaryTitle && (
           <p
             className="text-xs leading-snug text-muted-foreground"
-            dir="rtl"
-            lang="fa"
+            dir={faMode ? "ltr" : "rtl"}
+            lang={faMode ? "en" : "fa"}
           >
-            {item.title_fa}
+            {secondaryTitle}
           </p>
+        )}
+        {showFaUnavailable && (
+          <span className="inline-flex items-center gap-1 rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <Languages className="size-3" aria-hidden="true" />
+            FA unavailable
+          </span>
         )}
       </div>
 

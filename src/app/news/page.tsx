@@ -9,6 +9,7 @@ import { Newspaper, RefreshCw, Search, CircleAlert } from "lucide-react";
 
 import { api, ApiError } from "@/lib/api";
 import type { NewsItem } from "@/types";
+import { useNewsLanguage, type NewsLang } from "@/hooks/use-news-language";
 import { ErrorState, EmptyState } from "@/components/common/states";
 import { NewsCard } from "@/components/news/news-card";
 
@@ -22,6 +23,7 @@ export default function NewsPage() {
   const [query, setQuery] = useState("");
   const [impact, setImpact] = useState<ImpactFilter>("ALL");
   const [direction, setDirection] = useState<DirectionFilter>("ALL");
+  const [lang, setLang] = useNewsLanguage();
   const reqId = useRef(0);
 
   const load = useCallback(async () => {
@@ -141,6 +143,7 @@ export default function NewsPage() {
             value={direction}
             onChange={setDirection}
           />
+          <LanguageToggle value={lang} onChange={setLang} />
         </div>
       </div>
 
@@ -171,6 +174,7 @@ export default function NewsPage() {
               <NewsCard
                 key={`${item.title}-${i}`}
                 item={item}
+                lang={lang}
               />
             ))}
           </div>
@@ -233,6 +237,45 @@ function FilterGroup<T extends string>({
             )}
           >
             {opt}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const LANG_OPTIONS: { value: NewsLang; label: string }[] = [
+  { value: "en", label: "EN" },
+  { value: "fa", label: "فارسی" },
+];
+
+function LanguageToggle({
+  value,
+  onChange,
+}: {
+  value: NewsLang;
+  onChange: (v: NewsLang) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="text-xs uppercase tracking-wide text-muted-foreground">
+        Language:
+      </span>
+      <div className="flex items-center gap-1 rounded-md border border-border bg-card p-0.5">
+        {LANG_OPTIONS.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            aria-pressed={value === opt.value}
+            className={cn(
+              "rounded px-2 py-1 text-xs font-medium transition-colors",
+              value === opt.value
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {opt.label}
           </button>
         ))}
       </div>

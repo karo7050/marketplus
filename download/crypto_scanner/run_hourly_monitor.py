@@ -57,6 +57,16 @@ def _run_settlement_safely():
         return None
 
 
+def _backfill_news_fa_safely():
+    """بک‌فیل ترجمه فارسی خبرهای بدون title_fa — هرگز نباید مانیتور را بشکند."""
+    try:
+        import backfill_news_fa
+        return backfill_news_fa.main()
+    except Exception as e:
+        logger.warning(f"News FA backfill failed (ignored): {e}")
+        return None
+
+
 def run_hourly_monitor():
     """پایش مداوم بازار"""
     start_time = time.time()
@@ -139,6 +149,9 @@ def run_hourly_monitor():
 
     # تسویه سیگنال‌های ACTIVE در Supabase (بدون خطر برای مانیتور)
     _run_settlement_safely()
+
+    # بک‌فیل ترجمه فارسی خبرهای قدیمی (محدود، هر ساعت چند ردیف)
+    _backfill_news_fa_safely()
 
     duration = time.time() - start_time
     logger.info(f"پایش کامل - {alerts_sent} هشدار - {duration:.1f}s")

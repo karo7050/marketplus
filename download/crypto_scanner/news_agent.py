@@ -293,8 +293,8 @@ class NewsAgent:
         """فرمت خبر فوری - ترجمه فارسی، بدون لینک"""
         dir_emoji = {'bearish': '🔴', 'bullish': '🟢', 'neutral': '⚪'}.get(news['direction'], '⚪')
 
-        # ترجمه عنوان به فارسی با LLM
-        fa_title = self._translate_to_farsi(news['title'])
+        # ترجمه عنوان به فارسی (اگر نشد، متن اصلی)
+        fa_title = self._translate_to_farsi(news['title']) or news['title']
 
         msg = []
         msg.append(f"🚨 <b>خبر فوری</b> {dir_emoji}")
@@ -309,20 +309,35 @@ class NewsAgent:
 
         return '\n'.join(msg)
 
-    def _translate_to_farsi(self, text: str) -> str:
-        """ترجمه متن به فارسی با GLM-4"""
-        from llm_service import get_llm
-        llm = get_llm()
+    def _translate_to_farsi(self, text: str) -> Optional[str]:
+        """ترجمه متن به فارسی — رایگان و بدون کلید (سازگار با GitHub Actions)
 
-        prompt = f"متن زیر را به فارسی ترجمه کن. فقط ترجمه را بفرست، هیچ چیز اضافی نگو:\n\n{text}"
-        system = "تو یک مترجم حرفه‌ای هستی. متن انگلیسی را به فارسی روان و دقیق ترجمه کن."
+        زنجیره: Google gtx → MyMemory → (اختیاری) GLM-4 فقط اگر z-ai موجود باشد.
+        در صورت شکست کامل None برمی‌گرداند (نه متن اصلی — تا داشبورد بداند ترجمه غایب است).
+        """
+        try:
+            from translator import translate_to_farsi
+            _t = translate_to_farsi(text)
+            if _t and _t.strip():
+                return _t.strip()
+        except Exception as e:
+            logger.debug(f"free translation failed: {e}")
 
-        translated = llm.chat(prompt, system)
+        # آخرین fallback: LLM فقط اگر z-ai CLI واقعاً موجود باشد (سندباکس محلی)
+        try:
+            import shutil
+            if shutil.which("z-ai"):
+                from llm_service import get_llm
+                llm = get_llm()
+                prompt = f"متن زیر را به فارسی ترجمه کن. فقط ترجمه را بفرست، هیچ چیز اضافی نگو:\n\n{text}"
+                system = "تو یک مترجم حرفه‌ای هستی. متن انگلیسی را به فارسی روان و دقیق ترجمه کن."
+                translated = llm.chat(prompt, system)
+                if translated and len(translated.strip()) > 5:
+                    return translated.strip()
+        except Exception as e:
+            logger.debug(f"LLM translation fallback failed: {e}")
 
-        if translated and len(translated) > 5:
-            # اگر ترجمه ناموفق بود، متن اصلی را برگردان
-            return translated.strip()
-        return text  # fallback به متن اصلی
+        return None
 
     def _save_for_summary(self, news_list: List[Dict]):
         """ذخیره اخبار برای فایل خلاصه 4 ساعته"""
@@ -377,8 +392,8 @@ class NewsAgent:
 
         for i, news in enumerate(news_list, 1):
             dir_emoji = {'bearish': '🔴', 'bullish': '🟢', 'neutral': '⚪'}.get(news.get('direction', ''), '⚪')
-            # ترجمه عنوان
-            fa_title = self._translate_to_farsi(news['title'])
+            # ترجمه عنوان (اگر ترجمه نشد، متن اصلی انگلیسی)
+            fa_title = self._translate_to_farsi(news['title']) or news['title']
             lines.append(f"{i}. {dir_emoji} {fa_title}")
             lines.append(f"   📰 {news['source']} | {news.get('time', '')}")
             if news.get('link'):
@@ -452,20 +467,19 @@ class NewsAgent:
             _db = Database()
             _saved = 0
             _fa_saved = 0
-            # حداکثر ۱۰ ترجمه در هر اسکن — ترجمه‌ی همه‌ی ۷۷ خبر، اسکن را به سقف timeout می‌رساند
-            _MAX_TRANSLATIONS = 10
+            # مترجم رایگان (gtx/Memory) سریع است (~۰٫۵ ثانیه/خبر) — سقف ۲۵ خبر در هر اسکن
+            _MAX_TRANSLATIONS = 25
             for n in important:
                 try:
                     _title_fa = None
                     if _fa_saved < _MAX_TRANSLATIONS:
                         try:
                             _t = self._translate_to_farsi(n['title'])
-                            if _t and _t != n['title']:
+                            if _t:
                                 _title_fa = _t
                                 _fa_saved += 1
                             else:
-                                # LLM پاسخ نداد — برای بقیه خبرها دوباره امتحان نکن
-                                # (هر شکست ~۶ ثانیه retry است؛ ۷۷ خبر = ~۸ دقیقه تأخیر)
+                                # هر دو سرویس رایگان پاسخ ندادند — باقی خبرها را بدون ترجمه ذخیره کن
                                 _fa_saved = _MAX_TRANSLATIONS
                         except Exception:
                             _fa_saved = _MAX_TRANSLATIONS  # ترجمه اختیاری است؛ ذخیره نباید شکست بخورد

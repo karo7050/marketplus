@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { Newspaper, ChevronRight, CircleAlert } from "lucide-react";
 import type { NewsItem } from "@/types";
 import { api, ApiError } from "@/lib/api";
+import { useNewsLanguage } from "@/hooks/use-news-language";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/common/states";
 
@@ -23,8 +24,13 @@ function directionTone(direction?: string | null) {
   return "text-muted-foreground";
 }
 
-function NewsTickerItem({ item }: { item: NewsItem }) {
+function NewsTickerItem({ item, lang }: { item: NewsItem; lang: "en" | "fa" }) {
   const direction = item.direction || "neutral";
+  // Same bilingual rule as the News page: Persian title when available and
+  // selected; otherwise the honest English original.
+  const faTitle = (item.title_fa || "").trim();
+  const displayTitle = lang === "fa" && faTitle ? faTitle : item.title;
+  const isRtl = lang === "fa" && !!faTitle;
   return (
     <span className="inline-flex items-center gap-2 px-6 text-sm">
       <span
@@ -40,7 +46,13 @@ function NewsTickerItem({ item }: { item: NewsItem }) {
       >
         {direction}
       </span>
-      <span className="text-foreground/90">{item.title}</span>
+      <span
+        className="text-foreground/90"
+        dir={isRtl ? "rtl" : undefined}
+        lang={isRtl ? "fa" : undefined}
+      >
+        {displayTitle}
+      </span>
       {item.source && (
         <span className="text-muted-foreground">— {item.source}</span>
       )}
@@ -52,6 +64,7 @@ export function NewsTicker() {
   const [news, setNews] = useState<NewsItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lang] = useNewsLanguage();
   const reqId = useRef(0);
 
   const load = useCallback(async () => {
@@ -127,7 +140,7 @@ export function NewsTicker() {
               className="inline-flex items-center hover:bg-accent/40"
               title={item.title}
             >
-              <NewsTickerItem item={item} />
+              <NewsTickerItem item={item} lang={lang} />
             </Link>
           ))}
         </div>

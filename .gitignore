@@ -98,3 +98,6 @@ fonts/*.ttf
 
 # Upload screenshots (user-provided)
 upload/
+
+# News FA backfill checkpoint (local only)
+download/crypto_scanner/.news_fa_checkpoint
