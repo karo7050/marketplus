@@ -19,15 +19,185 @@ import {
   Newspaper,
   Menu,
   Activity,
+  Eye,
+  NotebookPen,
+  Bot,
+  Search,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { formatPrice, formatPercent } from "@/lib/format";
+import type { CoinRow } from "@/types";
+import { useRouter } from "next/navigation";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/scanner", label: "Scanner", icon: Radar },
   { href: "/signals", label: "Signals", icon: Signal },
+  { href: "/watchlist", label: "Watchlist", icon: Eye },
+  { href: "/journal", label: "Journal", icon: NotebookPen },
+  { href: "/agents", label: "Agents", icon: Bot },
   { href: "/news", label: "News", icon: Newspaper },
 ];
+
+/**
+ * Global coin search — one shared coins request, client-side filtering over
+ * symbol + name, keyboard navigation (Enter = top match, / focuses).
+ */
+function GlobalSearch() {
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+  const [coins, setCoins] = useState<CoinRow[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const loadingRef = useRef(false);
+
+  const ensureCoins = useCallback(async () => {
+    if (coins || loadingRef.current) return;
+    loadingRef.current = true;
+    try {
+      const data = await api.coins();
+      setCoins(data.coins);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Search unavailable");
+    } finally {
+      loadingRef.current = false;
+    }
+  }, [coins]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+        void ensureCoins();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ensureCoins]);
+
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onClick);
+    return () => window.removeEventListener("mousedown", onClick);
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const matches: CoinRow[] =
+    !coins || !q
+      ? []
+      : coins
+          .filter(
+            (c) =>
+              c.symbol.toLowerCase().includes(q) ||
+              (c.name || "").toLowerCase().includes(q),
+          )
+          .slice(0, 8);
+
+  const go = (symbol: string) => {
+    setOpen(false);
+    setQuery("");
+    router.push(`/coin/${symbol}`);
+  };
+
+  return (
+    <div ref={boxRef} className="relative hidden md:block">
+      <Search
+        className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <input
+        ref={inputRef}
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setOpen(true);
+          setActive(0);
+          void ensureCoins();
+        }}
+        onFocus={() => {
+          setOpen(true);
+          void ensureCoins();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((i) => Math.min(i + 1, matches.length - 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((i) => Math.max(i - 1, 0));
+          } else if (e.key === "Enter") {
+            if (matches[active]) go(matches[active].symbol);
+          } else if (e.key === "Escape") {
+            setOpen(false);
+          }
+        }}
+        placeholder="Search coins… (/)"
+        aria-label="Search coins"
+        className="h-9 w-56 rounded-md border border-border bg-card pl-8 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60 lg:w-64"
+      />
+      {open && (query.trim() || error) && (
+        <div className="absolute left-0 right-0 top-10 z-50 overflow-hidden rounded-md border border-border bg-popover shadow-lg">
+          {error ? (
+            <p className="px-3 py-2 text-xs text-short">{error}</p>
+          ) : !coins ? (
+            <p className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>
+          ) : matches.length === 0 ? (
+            <p className="px-3 py-2 text-xs text-muted-foreground">
+              No coin matches “{query.trim()}”
+            </p>
+          ) : (
+            <ul className="max-h-80 overflow-y-auto">
+              {matches.map((c, i) => (
+                <li key={c.symbol}>
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => go(c.symbol)}
+                    className={cn(
+                      "flex w-full items-center gap-2 px-3 py-2 text-left text-sm",
+                      i === active ? "bg-accent" : "",
+                    )}
+                  >
+                    <span className="font-semibold">{c.symbol}</span>
+                    <span className="truncate text-xs text-muted-foreground">
+                      {c.name || "—"}
+                    </span>
+                    <span className="ml-auto flex items-center gap-2">
+                      {c.price != null && (
+                        <span className="font-mono text-xs tabular-nums">
+                          ${formatPrice(c.price)}
+                        </span>
+                      )}
+                      {c.change_24h != null && (
+                        <span
+                          className={cn(
+                            "font-mono text-[10px] tabular-nums",
+                            c.change_24h >= 0 ? "text-long" : "text-short",
+                          )}
+                        >
+                          {formatPercent(c.change_24h)}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Real connection status polled from /api/v1/health every 60s.
@@ -152,6 +322,9 @@ export function SiteHeader() {
             </span>
           </span>
         </Link>
+
+        {/* Global search (desktop) */}
+        <GlobalSearch />
 
         {/* Desktop nav */}
         <div className="hidden md:flex md:items-center md:gap-1">

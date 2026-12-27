@@ -525,6 +525,47 @@ class SupabaseDB:
             print(f"[Supabase] upsert_coin failed: {e}", file=sys.stderr)
             return False
 
+    def upsert_universe(self, coins: List[Dict[str, Any]]) -> int:
+        """
+        نوشتن کل universe اسکن‌شده در جدول coins — پایه داشبورد (ارزهای بیشتر + سرچ).
+        بچ‌بچ آپلود می‌کند (200 ردیف/بچ)؛ خطا هرگز اسکن را نمی‌شکند.
+        Coins با کلیدهای CoinGecko می‌آیند: symbol/name/market_cap/current_price/
+        total_volume/price_change_percentage_24h.
+        """
+        if not self.enabled or not coins:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        rows = []
+        for c in coins:
+            sym = (c.get("symbol") or "").upper()
+            if not sym:
+                continue
+            rows.append({
+                "symbol": sym,
+                "name": c.get("name"),
+                "market_cap": c.get("market_cap"),
+                "current_price": c.get("current_price"),
+                "volume_24h": c.get("total_volume") or c.get("volume_24h"),
+                "price_change_24h": (
+                    c.get("price_change_percentage_24h")
+                    if c.get("price_change_percentage_24h") is not None
+                    else c.get("price_change_24h")
+                ),
+                "updated_at": now,
+            })
+        saved = 0
+        for i in range(0, len(rows), 200):
+            batch = rows[i:i + 200]
+            try:
+                self._client.table("coins").upsert(
+                    batch, on_conflict="symbol"
+                ).execute()
+                saved += len(batch)
+            except Exception as e:
+                print(f"[Supabase] upsert_universe batch {i//200} failed: {e}",
+                      file=sys.stderr)
+        return saved
+
     # ============== PERFORMANCE ==============
 
     def get_performance(self) -> Dict:

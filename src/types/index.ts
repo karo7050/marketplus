@@ -36,6 +36,10 @@ export interface CoinRow {
   volume_24h?: number | null;
   /** 24h coin change minus BTC 24h change (percentage points); null when either side is unavailable. */
   vs_btc?: number | null;
+  /** Coin display name (from the scanner universe sync). */
+  name?: string | null;
+  /** Market cap in USD (from the scanner universe sync). */
+  market_cap?: number | null;
   // Optional per-signal metrics (may be absent until the metrics migration lands)
   adx?: number | null;
   atr?: number | null;

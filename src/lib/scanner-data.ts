@@ -111,10 +111,44 @@ export interface CoinListRow extends SignalRow {
   volume_24h?: number | null;
   /** 24h coin change minus BTC 24h change (percentage points); null when either side is unavailable. */
   vs_btc?: number | null;
+  /** Coin display name — only present when the scanner universe table has it. */
+  name?: string | null;
+  /** Market cap (USD) — only present when the scanner universe table has it. */
+  market_cap?: number | null;
   // adx / atr / atr_pct / rvol / oi_change_pct / funding_rate /
   // liquidity_usd / breakout_flag / market_regime are inherited from
   // SignalRow (optional — populated only when the columns exist).
 }
+
+/**
+ * Honest "no analysis yet" row for universe coins that have no signal.
+ * Every analytical field stays null — the UI shows N/A, never fake data.
+ */
+export const EMPTY_SIGNAL_ROW: SignalRow = {
+  id: 0,
+  symbol: "",
+  direction: "WATCH",
+  entry_price: null,
+  stop_loss: null,
+  target_1: null,
+  target_2: null,
+  target_3: null,
+  risk_reward: null,
+  confidence: null,
+  signal_strength: null,
+  long_score: null,
+  short_score: null,
+  rsi_1h: null,
+  rsi_4h: null,
+  reasons_pro: null,
+  reasons_con: null,
+  brain_reasoning: null,
+  status: "WATCH",
+  result: null,
+  return_pct: null,
+  created_at: "",
+  settled_at: null,
+};
 
 export interface CoinAnalysisData {
   symbol: string;
@@ -221,6 +255,9 @@ function getSupabase(): SupabaseClient | null {
     return null;
   }
 }
+
+/** Shared client for sibling modules (watchlist, agents, universe). */
+export { getSupabase };
 
 export function isSupabaseConfigured(): boolean {
   const url = process.env.SUPABASE_URL?.trim();
@@ -590,6 +627,8 @@ interface TickerEntry {
   change24h: number | null; // percent
   quoteVolume: number | null; // quote-asset (USD) volume
 }
+
+export type { TickerEntry };
 
 const tickerMapCache = new Map<string, { at: number; data: Map<string, TickerEntry> }>();
 const TICKER_MAP_TTL_MS = 60_000;
@@ -976,6 +1015,59 @@ export const scannerData = {
         seen.add(formatted.symbol);
         coins.push(formatted);
       }
+    }
+
+    // Merge the scanned universe (coins table, written by the scanner's
+    // universe sync) — coins WITHOUT signals appear as watch-only rows with
+    // honest null scores. Signal rows always win on conflict.
+    try {
+      const uniRes = await sb
+        .from("coins")
+        .select("symbol,name,market_cap,current_price,volume_24h,price_change_24h")
+        .order("market_cap", { ascending: false, nullsFirst: false })
+        .limit(300);
+      const uni = (uniRes.data ?? []) as Record<string, unknown>[];
+      const uniMeta = new Map<
+        string,
+        { name: string | null; market_cap: number | null; uniPrice: number | null; uniChange: number | null; uniVolume: number | null }
+      >();
+      for (const u of uni) {
+        const sym = String(u.symbol ?? "").toUpperCase();
+        if (!sym || uniMeta.has(sym)) continue;
+        uniMeta.set(sym, {
+          name: (u.name as string) ?? null,
+          market_cap: optNum(u.market_cap),
+          uniPrice: optNum(u.current_price),
+          uniChange: optNum(u.price_change_24h),
+          uniVolume: optNum(u.volume_24h),
+        });
+      }
+      for (const c of coins) {
+        const m = uniMeta.get(c.symbol.toUpperCase());
+        if (m) {
+          c.name = m.name;
+          c.market_cap = m.market_cap;
+        }
+      }
+      for (const [sym, m] of uniMeta) {
+        if (seen.has(sym)) continue;
+        seen.add(sym);
+        coins.push({
+          ...EMPTY_SIGNAL_ROW,
+          symbol: sym,
+          name: m.name,
+          market_cap: m.market_cap,
+          price: m.uniPrice,
+          change_24h: m.uniChange,
+          volume_24h: m.uniVolume,
+        });
+      }
+    } catch (uniErr) {
+      // Universe table may not be populated yet — signals-only list is fine.
+      console.error(
+        "[scanner-data] universe merge skipped:",
+        uniErr instanceof Error ? uniErr.message : uniErr,
+      );
     }
 
     // Enrich EVERY row from a single batched ticker request (all USDT

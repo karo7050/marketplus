@@ -37,6 +37,70 @@ interface KlinesResponse {
   count: number;
 }
 
+export interface WatchlistEntry {
+  id: number;
+  symbol: string;
+  direction: string;
+  entry_price: number | null;
+  stop_loss: number | null;
+  status: string | null;
+  added_at: string;
+  last_update: string | null;
+  price?: number | null;
+  change_24h?: number | null;
+}
+
+export interface AgentRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+  duration_sec: number | null;
+  url: string;
+}
+
+export interface AgentStatus {
+  agents: {
+    key: string;
+    label: string;
+    description: string;
+    workflow_path: string | null;
+    runs: AgentRun[];
+    last_run: AgentRun | null;
+    success_rate: number | null;
+  }[];
+  scan_logs: {
+    id: number;
+    run_id: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+    total_coins: number | null;
+    longs: number | null;
+    shorts: number | null;
+    status: string | null;
+    error: string | null;
+  }[];
+  monitor_watchlist: {
+    available: boolean;
+    coins: {
+      symbol: string;
+      direction: string;
+      status: string;
+      entry_price: number | null;
+      stop_loss: number | null;
+      current_price: number | null;
+      last_update: string | null;
+    }[];
+    error?: string;
+  };
+  news_count_24h: number | null;
+  github_configured: boolean;
+  supabase_configured: boolean;
+  time: string;
+}
+
 /** Build a relative URL handled by Next.js API routes. */
 function apiUrl(path: string): string {
   return `${API_PREFIX}${path}`;
@@ -137,6 +201,28 @@ export const api = {
     fetchJson<KlinesResponse>(
       `/market/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
     ),
+
+  // ---- Watchlist (Supabase-backed) ----
+  watchlist: () =>
+    fetchJson<{ entries: WatchlistEntry[]; count: number }>("/watchlist"),
+  addWatch: (input: {
+    symbol: string;
+    direction?: "LONG" | "SHORT" | "WATCH";
+    entry_price?: number | null;
+    stop_loss?: number | null;
+  }) =>
+    fetchJson<{ ok: boolean; error?: string }>("/watchlist", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  removeWatch: (id: number) =>
+    fetchJson<{ ok: boolean; error?: string }>(
+      `/watchlist?id=${id}`,
+      { method: "DELETE" },
+    ),
+
+  // ---- Agents console ----
+  agentsStatus: () => fetchJson<AgentStatus>("/agents/status"),
 
   performance: () => fetchJson<PerformanceStats>("/performance"),
 

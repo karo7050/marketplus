@@ -102,6 +102,17 @@ def _run_impl(run_id: str):
         return False
     logger.info(f"تعداد: {len(coins)}")
 
+    # 2b. نوشتن کل universe در جدول coins (پایه داشبورد: ارزهای بیشتر + سرچ)
+    # هرگز اسکن را نمی‌شکند
+    try:
+        from supabase_client import get_supabase_db as get_supabase_client
+        _sb = get_supabase_client()
+        if _sb is not None:
+            _saved = _sb.upsert_universe(coins)
+            logger.info(f"universe sync به Supabase coins: {_saved}/{len(coins)}")
+    except Exception as _e:
+        logger.warning(f"universe sync failed (ignored): {_e}")
+
     # 3. اسکن
     logger.info("گام 2: اسکن بازار...")
     decisions = scanner.scan_market(coins)
