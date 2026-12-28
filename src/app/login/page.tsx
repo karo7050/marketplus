@@ -70,15 +70,25 @@ function LoginInner() {
     if (/invalid login credentials/i.test(msg))
       return "Wrong email or password.";
     if (/email not confirmed/i.test(msg))
-      return "Please confirm your email first (check your inbox).";
+      return "Please confirm your email first (check your inbox, including spam).";
     if (/user already registered/i.test(msg))
       return "This email is already registered — sign in instead.";
     if (/password.*at least|should be at least/i.test(msg))
       return "Password is too weak (minimum 8 characters).";
+    // Supabase per-minute cooldown: "For security purposes, you can only
+    // request this after NN seconds." and the hourly cap variant.
+    if (
+      /over_email_send_rate_limit|security purposes|only request this after|email rate limit/i.test(
+        msg,
+      )
+    )
+      return "Too many confirmation emails requested — please wait a minute (or a bit longer) and try again.";
     if (/rate limit|too many/i.test(msg))
       return "Too many attempts — please wait a minute.";
     if (/provider.*(not enabled|not supported)|google/i.test(msg))
       return "Google sign-in is not enabled yet on the auth server.";
+    if (/signups not allowed/i.test(msg))
+      return "New sign-ups are currently disabled on the auth server.";
     return msg || "Authentication failed.";
   };
 
@@ -104,7 +114,7 @@ function LoginInner() {
           );
           if (needsEmailConfirmation) {
             setNotice(
-              "Account created. Check your inbox and confirm your email, then sign in.",
+              `Account created for ${email.trim()}. A confirmation email was sent — check your inbox (and spam). It may take a few minutes; wait ~1 minute before requesting another one. After confirming, sign in.`,
             );
             setMode("signin");
           } else {
