@@ -51,6 +51,15 @@ logger = logging.getLogger(__name__)
 # real exposure. Fail-open: any dedup error never blocks a new signal.
 DEDUP_WINDOW_MINUTES = 90
 
+# Concurrent-run guard: an average full scan takes ~5-6 min and the workflow
+# has a 10-min timeout. If another scan started inside this window and has not
+# recorded finished_at yet, this run SKIPS instead of scanning in parallel.
+# Verified 2026-12-28: two manual workflow_dispatch runs (2s apart) plus the
+# scheduled cron overlapped on 2026-12-27 15:29-15:31 and inserted duplicate
+# signals ~20s apart - the 90-min per-signal dedup cannot survive that race
+# because both runs pass the check before either inserts.
+CONCURRENT_RUN_GUARD_MINUTES = 10
+
 
 def _has_recent_signal(symbol: str, direction: str) -> bool:
     """True when the same symbol+direction was already signaled inside the
@@ -73,6 +82,35 @@ def _has_recent_signal(symbol: str, direction: str) -> bool:
             .execute()
         )
         return bool(res.data)
+    except Exception:
+        return False
+
+
+def _another_scan_in_flight() -> bool:
+    """True when a scan_log row started inside the guard window has no
+    finished_at yet (i.e. another scanner run is probably still running).
+    Fail-open: on any Supabase error we proceed with the scan - a lost scan
+    is worse than a rare duplicate."""
+    try:
+        from datetime import datetime, timedelta, timezone
+        from supabase_client import get_supabase_db
+        sb = get_supabase_db()
+        if not getattr(sb, "enabled", False):
+            return False
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(minutes=CONCURRENT_RUN_GUARD_MINUTES)).isoformat()
+        res = (
+            sb._client.table("scan_log")
+            .select("id,started_at,finished_at")
+            .gte("started_at", cutoff)
+            .order("started_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+        for row in res.data or []:
+            if not row.get("finished_at"):
+                return True
+        return False
     except Exception:
         return False
 
@@ -103,6 +141,12 @@ def _scanlog_finish(run_id: str, total: int, longs: int, shorts: int, error: str
 
 def run():
     """نقطه ورود با ثبت scan_log - خطای لاگینگ هرگز اسکن را نمی‌شکند"""
+    if _another_scan_in_flight():
+        logger.warning(
+            "concurrent-run guard: another scan started recently and has not "
+            "finished - skipping this run to prevent duplicate signals"
+        )
+        return None
     run_id = f"scan-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}"
     _scanlog_start(run_id)
     try:
