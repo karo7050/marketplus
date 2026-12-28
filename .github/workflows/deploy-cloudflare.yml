@@ -55,6 +55,19 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy
 
+      # Phase 3 (auth): the browser needs the SUPABASE anon/publishable key.
+      # It is publishable by design (RLS is the real protection) but must be
+      # present as a Worker env var for /api/v1/auth/config to serve it.
+      # Sync from GitHub Secrets so the value never appears in the repo.
+      - name: Sync SUPABASE_ANON_KEY to Worker secret
+        if: ${{ secrets.SUPABASE_ANON_KEY != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          printf '%s' "$SUPABASE_ANON_KEY" | bunx wrangler secret put SUPABASE_ANON_KEY --name app
+
       - name: Deployment summary
         run: |
           echo "### MarketPlus deployed to Cloudflare Workers" >> $GITHUB_STEP_SUMMARY
