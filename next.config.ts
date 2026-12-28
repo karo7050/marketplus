@@ -23,7 +23,10 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data:",
       "font-src 'self' data:",
-      "connect-src 'self' https://api.github.com",
+      // Supabase project domain is public info (it ships in the client
+      // bundle as the auth/db endpoint) — needed for client-side auth
+      // (https) and future realtime auth refresh (wss).
+      "connect-src 'self' https://api.github.com https://awkcnbqpfgelgadevgcn.supabase.co wss://awkcnbqpfgelgadevgcn.supabase.co",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

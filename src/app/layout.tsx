@@ -4,6 +4,7 @@ import "./globals.css";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
 import { SiteHeader } from "@/components/layout/site-header";
 import { SiteFooter } from "@/components/layout/site-footer";
+import { AuthProvider } from "@/components/auth/auth-provider";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -50,10 +51,12 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground min-h-screen flex flex-col`}
       >
-        <SiteHeader />
-        <main className="flex-1 w-full">{children}</main>
-        <SiteFooter />
-        <SonnerToaster position="bottom-right" richColors closeButton />
+        <AuthProvider>
+          <SiteHeader />
+          <main className="flex-1 w-full">{children}</main>
+          <SiteFooter />
+          <SonnerToaster position="bottom-right" richColors closeButton />
+        </AuthProvider>
       </body>
     </html>
   );

@@ -23,11 +23,17 @@ import {
   NotebookPen,
   Bot,
   Search,
+  Settings as SettingsIcon,
+  LogIn,
+  LogOut,
+  ChevronDown,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { formatPrice, formatPercent, baseSymbol } from "@/lib/format";
 import type { CoinRow } from "@/types";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/components/auth/auth-provider";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -37,6 +43,7 @@ const NAV_ITEMS = [
   { href: "/journal", label: "Journal", icon: NotebookPen },
   { href: "/agents", label: "Agents", icon: Bot },
   { href: "/news", label: "News", icon: Newspaper },
+  { href: "/settings", label: "Settings", icon: SettingsIcon },
 ];
 
 /**
@@ -224,6 +231,72 @@ function GlobalSearch({
 }
 
 /**
+ * Header auth area — honest states only:
+ *   loading/unavailable -> renders nothing (no dead UI)
+ *   anon -> Sign in button
+ *   authed -> email + dropdown (Settings / Sign out everywhere)
+ */
+function UserMenu() {
+  const { status, me, signOutAll } = useAuth();
+  const router = useRouter();
+
+  if (status === "loading" || status === "unavailable") return null;
+
+  if (status === "anon") {
+    return (
+      <Button asChild variant="outline" size="sm">
+        <Link href="/login">
+          <LogIn className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">Sign in</span>
+        </Link>
+      </Button>
+    );
+  }
+
+  const email = me?.user.email ?? "account";
+  const role = me?.profile?.role ?? "USER";
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-w-[180px] gap-1.5"
+          aria-label="Account menu"
+        >
+          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/20 text-[10px] font-bold text-primary">
+            {email.slice(0, 1).toUpperCase()}
+          </span>
+          <span className="hidden max-w-[110px] truncate sm:inline">{email}</span>
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuLabel>
+          <span className="block truncate">{email}</span>
+          <span className="text-xs font-normal text-muted-foreground">
+            Role: {role}
+          </span>
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => router.push("/settings")}>
+          <SettingsIcon className="mr-2 size-4" aria-hidden="true" />
+          Settings
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          variant="destructive"
+          onClick={() => void signOutAll()}
+        >
+          <LogOut className="mr-2 size-4" aria-hidden="true" />
+          Sign out everywhere
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
  * Real connection status polled from /api/v1/health every 60s.
  * ok -> LIVE (green) / degraded -> DEGRADED (amber) / fetch failure -> OFFLINE (red).
  * Neutral "..." state only shows until the first poll resolves.
@@ -355,9 +428,10 @@ export function SiteHeader() {
           <NavLinks />
         </div>
 
-        {/* Right side: live status (desktop) + mobile menu */}
+        {/* Right side: live status (desktop) + auth + mobile menu */}
         <div className="flex items-center gap-2">
           <LiveStatusBadge />
+          <UserMenu />
 
           {/* Mobile menu */}
           <Sheet open={open} onOpenChange={setOpen}>
