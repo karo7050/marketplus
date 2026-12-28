@@ -1,9 +1,9 @@
 -- ============================================================
--- MarketPlus V2 — PHASE 2 CONSOLIDATED APPLY (all migrations in order)
+-- MarketPlus V2 — PHASE 2 CONSOLIDATED APPLY (rev.2, 2026-12-28)
+-- FIX: profiles table now created BEFORE is_admin() (42P01 fixed)
 -- HOW TO APPLY: Supabase Dashboard > SQL Editor > New query > paste
--- this whole file > Run. Idempotent: safe to run twice.
--- Takes ~10 seconds. Does NOT delete or modify any existing row.
--- Individual versions live in this directory (0001..0010).
+-- this whole file > Run. Idempotent: safe to run twice (or after a
+-- failed run). Does NOT delete or modify any existing row.
 -- ============================================================
 
 -- ====================== 0001_baseline_existing_schema.sql ======================
@@ -201,13 +201,35 @@ alter default privileges in schema public grant select on tables  to anon, authe
 
 -- ====================== 0002_profiles_and_roles.sql ======================
 -- ============================================================
--- MarketPlus V2 — Migration 0002
+-- MarketPlus V2 — Migration 0002 (rev.2)
 -- PROFILES & ROLES (Foundation for Supabase Auth — wired in Phase 3)
--- User roles: ADMIN (user mgmt, settings, monitoring) / USER.
--- Reversible: DOWN documented at bottom. No existing data touched.
+--
+-- rev.2 fixes (2026-12-28):
+--   1. profiles TABLE is created BEFORE is_admin() — PostgreSQL
+--      validates LANGUAGE SQL function bodies at creation time,
+--      so the helper must come after its table (42P01 fix).
+--   2. "self update" policy no longer uses a recursive subquery
+--      on the same table (infinite-recursion risk); role escalation
+--      is now blocked by a BEFORE trigger instead.
+-- User roles: ADMIN / USER. Reversible: DOWN at bottom.
 -- ============================================================
 
+-- ---------- PROFILES (first — helpers below depend on it) ----------
+create table if not exists profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  role text not null default 'USER' check (role in ('ADMIN','USER')),
+  display_name text,
+  telegram_user_id text unique,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_profiles_role on profiles(role);
+
+alter table profiles enable row level security;
+
 -- ---------- helper: is current user an ADMIN? ----------
+-- (security definer => reads profiles as owner, no RLS recursion)
 create or replace function public.is_admin()
 returns boolean
 language sql
@@ -232,36 +254,40 @@ begin
 end;
 $$;
 
--- ---------- PROFILES ----------
-create table if not exists profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
-  role text not null default 'USER' check (role in ('ADMIN','USER')),
-  display_name text,
-  telegram_user_id text unique,
-  is_active boolean not null default true,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists idx_profiles_role on profiles(role);
+-- ---------- helper: block self-promotion to ADMIN ----------
+-- Users may edit their own profile row, but NEVER their role.
+-- Role changes are allowed only for: ADMIN sessions, or
+-- no-JWT contexts (service_role backend / SQL Editor).
+create or replace function public.guard_profile_role()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.role is distinct from old.role then
+    if auth.uid() is not null and not public.is_admin() then
+      raise exception 'ROLE_CHANGES_REQUIRE_ADMIN';
+    end if;
+  end if;
+  return new;
+end;
+$$;
 
-alter table profiles enable row level security;
-
-drop policy if exists "profiles self select"    on profiles;
-drop policy if exists "profiles self update"    on profiles;
-drop policy if exists "profiles admin all"      on profiles;
+-- ---------- RLS policies ----------
+drop policy if exists "profiles self select"  on profiles;
+drop policy if exists "profiles self insert"  on profiles;
+drop policy if exists "profiles self update"  on profiles;
+drop policy if exists "profiles admin all"    on profiles;
 
 create policy "profiles self select" on profiles
   for select to authenticated using (id = auth.uid());
-create policy "profiles self update" on profiles
-  for update to authenticated using (id = auth.uid())
-  with check (id = auth.uid() and role = (select role from profiles p where p.id = auth.uid()));
-create policy "profiles admin all" on profiles
-  for all to authenticated using (public.is_admin()) with check (public.is_admin());
-
--- self-insert safety (first login): a user may create only own row with role USER
-drop policy if exists "profiles self insert" on profiles;
 create policy "profiles self insert" on profiles
   for insert to authenticated with check (id = auth.uid() and role = 'USER');
+create policy "profiles self update" on profiles
+  for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+create policy "profiles admin all" on profiles
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
 -- ---------- auto-create profile on signup ----------
 create or replace function public.handle_new_user()
@@ -286,11 +312,16 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- trigger updated_at on profiles
+-- ---------- triggers ----------
 drop trigger if exists trg_profiles_touch on profiles;
 create trigger trg_profiles_touch
   before update on profiles
   for each row execute procedure public.touch_updated_at();
+
+drop trigger if exists trg_profiles_guard_role on profiles;
+create trigger trg_profiles_guard_role
+  before update on profiles
+  for each row execute procedure public.guard_profile_role();
 
 -- ---------- PRIVILEGES ----------
 grant select, update on profiles to authenticated;
@@ -303,6 +334,7 @@ grant all on profiles to service_role;
 --   drop function if exists public.is_admin();
 --   drop function if exists public.handle_new_user();
 --   drop function if exists public.touch_updated_at();
+--   drop function if exists public.guard_profile_role();
 -- ============================================================
 
 
