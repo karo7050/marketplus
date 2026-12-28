@@ -1,0 +1,1218 @@
+[
+ {
+  "id": 42,
+  "symbol": "INJ/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:01:51.801345+00:00",
+  "entry": 5.243684,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 43,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:01:52.257974+00:00",
+  "entry": 0.061385,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 44,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:01:52.659423+00:00",
+  "entry": 33.07894,
+  "gate_dev_pct": 0.47
+ },
+ {
+  "id": 45,
+  "symbol": "RAY/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:01:53.070644+00:00",
+  "entry": 1.33866,
+  "gate_dev_pct": -1.1
+ },
+ {
+  "id": 46,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:01:53.499971+00:00",
+  "entry": 0.003135,
+  "gate_dev_pct": 1.0
+ },
+ {
+  "id": 47,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:01:53.919245+00:00",
+  "entry": 0.153737,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 48,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:01:54.352389+00:00",
+  "entry": 0.615947,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 49,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:01:54.751121+00:00",
+  "entry": 0.024785,
+  "gate_dev_pct": 1.83
+ },
+ {
+  "id": 50,
+  "symbol": "ETHFI/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:01:55.125168+00:00",
+  "entry": 0.3515,
+  "gate_dev_pct": 0.11
+ },
+ {
+  "id": 51,
+  "symbol": "DOT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:01:55.505949+00:00",
+  "entry": 0.5376,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 52,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:21:49.364613+00:00",
+  "entry": 33.07894,
+  "gate_dev_pct": 0.47
+ },
+ {
+  "id": 53,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:21:50.345457+00:00",
+  "entry": 0.061385,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 54,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:21:51.217677+00:00",
+  "entry": 2.5728,
+  "gate_dev_pct": -0.09
+ },
+ {
+  "id": 55,
+  "symbol": "ALGO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:21:51.629078+00:00",
+  "entry": 0.10646,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 56,
+  "symbol": "BAT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T09:21:52.959978+00:00",
+  "entry": 0.06841,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 57,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:21:54.325972+00:00",
+  "entry": 0.153737,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 58,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:21:54.752401+00:00",
+  "entry": 0.024785,
+  "gate_dev_pct": 1.83
+ },
+ {
+  "id": 59,
+  "symbol": "DOT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:21:55.620007+00:00",
+  "entry": 0.5395,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 60,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:21:56.95589+00:00",
+  "entry": 0.6177,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 61,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T09:21:57.839981+00:00",
+  "entry": 2.23328,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 62,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:11:43.275418+00:00",
+  "entry": 32.80813,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 63,
+  "symbol": "ALGO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:11:44.272142+00:00",
+  "entry": 0.10646,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 64,
+  "symbol": "BAT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:11:45.231663+00:00",
+  "entry": 0.06841,
+  "gate_dev_pct": -0.06
+ },
+ {
+  "id": 65,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:11:46.186739+00:00",
+  "entry": 0.003101,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 66,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:11:46.478367+00:00",
+  "entry": 0.609366,
+  "gate_dev_pct": -0.69
+ },
+ {
+  "id": 67,
+  "symbol": "DOT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:11:47.372419+00:00",
+  "entry": 0.5359,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 68,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:11:48.259795+00:00",
+  "entry": 0.153737,
+  "gate_dev_pct": -0.07
+ },
+ {
+  "id": 69,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:11:48.915372+00:00",
+  "entry": 2.214337,
+  "gate_dev_pct": -0.34
+ },
+ {
+  "id": 70,
+  "symbol": "NIGHT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:11:49.862447+00:00",
+  "entry": 0.037399,
+  "gate_dev_pct": 0.13
+ },
+ {
+  "id": 71,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:15:29.351432+00:00",
+  "entry": 32.80813,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 72,
+  "symbol": "ALGO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:15:30.063987+00:00",
+  "entry": 0.10646,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 73,
+  "symbol": "BAT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:15:30.770327+00:00",
+  "entry": 0.06841,
+  "gate_dev_pct": -0.06
+ },
+ {
+  "id": 74,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:15:31.173771+00:00",
+  "entry": 0.003101,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 75,
+  "symbol": "RAY/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T10:15:31.385201+00:00",
+  "entry": 1.33866,
+  "gate_dev_pct": -0.52
+ },
+ {
+  "id": 76,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:15:31.774708+00:00",
+  "entry": 0.02413,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 77,
+  "symbol": "DOT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:15:32.689127+00:00",
+  "entry": 0.5367,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 78,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:15:33.126666+00:00",
+  "entry": 0.153737,
+  "gate_dev_pct": -0.07
+ },
+ {
+  "id": 79,
+  "symbol": "NIGHT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:15:33.520647+00:00",
+  "entry": 0.037399,
+  "gate_dev_pct": 0.13
+ },
+ {
+  "id": 80,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T10:15:33.921573+00:00",
+  "entry": 0.609366,
+  "gate_dev_pct": -0.69
+ },
+ {
+  "id": 81,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T15:09:01.055344+00:00",
+  "entry": 0.090349,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 82,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T15:09:01.706956+00:00",
+  "entry": 33.1047,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 83,
+  "symbol": "ZEC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T15:09:02.156135+00:00",
+  "entry": 813.45306,
+  "gate_dev_pct": 0.23
+ },
+ {
+  "id": 84,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T15:09:02.66034+00:00",
+  "entry": 0.060601,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 85,
+  "symbol": "TIA/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T15:09:03.119019+00:00",
+  "entry": 0.245434,
+  "gate_dev_pct": 0.14
+ },
+ {
+  "id": 86,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T15:09:03.548096+00:00",
+  "entry": 0.023858,
+  "gate_dev_pct": -0.76
+ },
+ {
+  "id": 87,
+  "symbol": "RAY/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T15:09:03.985656+00:00",
+  "entry": 1.330098,
+  "gate_dev_pct": -1.2
+ },
+ {
+  "id": 88,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T15:09:04.380261+00:00",
+  "entry": 0.641676,
+  "gate_dev_pct": 1.72
+ },
+ {
+  "id": 89,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T15:09:04.783741+00:00",
+  "entry": 0.153737,
+  "gate_dev_pct": -0.28
+ },
+ {
+  "id": 90,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T15:09:05.151057+00:00",
+  "entry": 2.214337,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 91,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T20:20:09.098208+00:00",
+  "entry": 33.83119,
+  "gate_dev_pct": 0.81
+ },
+ {
+  "id": 92,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T20:20:09.551271+00:00",
+  "entry": 185.51,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 93,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T20:20:10.191036+00:00",
+  "entry": 0.089445,
+  "gate_dev_pct": -0.27
+ },
+ {
+  "id": 94,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T20:20:10.506533+00:00",
+  "entry": 0.061385,
+  "gate_dev_pct": 0.22
+ },
+ {
+  "id": 95,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T20:20:10.840209+00:00",
+  "entry": 0.023858,
+  "gate_dev_pct": -0.59
+ },
+ {
+  "id": 96,
+  "symbol": "ONDO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T20:20:11.113233+00:00",
+  "entry": 0.15294,
+  "gate_dev_pct": -0.19
+ },
+ {
+  "id": 97,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T20:20:11.375463+00:00",
+  "entry": 2.214337,
+  "gate_dev_pct": -0.52
+ },
+ {
+  "id": 98,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T20:20:11.652777+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": -0.84
+ },
+ {
+  "id": 99,
+  "symbol": "BAT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T20:20:11.943822+00:00",
+  "entry": 0.066699,
+  "gate_dev_pct": -0.58
+ },
+ {
+  "id": 100,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T23:57:15.482649+00:00",
+  "entry": 33.0243,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 101,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T23:57:16.702599+00:00",
+  "entry": 0.061385,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 102,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T23:57:17.040932+00:00",
+  "entry": 2.678511,
+  "gate_dev_pct": 0.17
+ },
+ {
+  "id": 103,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-26T23:57:17.395934+00:00",
+  "entry": 186.11,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 104,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T23:57:17.748401+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": -0.44
+ },
+ {
+  "id": 105,
+  "symbol": "XPL/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T23:57:18.514215+00:00",
+  "entry": 0.023858,
+  "gate_dev_pct": -1.17
+ },
+ {
+  "id": 106,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T23:57:18.859639+00:00",
+  "entry": 0.001386,
+  "gate_dev_pct": -0.22
+ },
+ {
+  "id": 107,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T23:57:19.165902+00:00",
+  "entry": 2.23328,
+  "gate_dev_pct": -0.48
+ },
+ {
+  "id": 108,
+  "symbol": "CRV/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-26T23:57:19.491709+00:00",
+  "entry": 0.139599,
+  "gate_dev_pct": 0.42
+ },
+ {
+  "id": 109,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T06:21:23.52724+00:00",
+  "entry": 0.089566,
+  "gate_dev_pct": -0.38
+ },
+ {
+  "id": 110,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T06:21:24.654797+00:00",
+  "entry": 0.064523,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 111,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T06:21:25.617343+00:00",
+  "entry": 2.658151,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 112,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T06:21:26.66623+00:00",
+  "entry": 0.003093,
+  "gate_dev_pct": -0.26
+ },
+ {
+  "id": 113,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T06:21:27.628194+00:00",
+  "entry": 0.001356,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 114,
+  "symbol": "MON/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T06:21:28.26281+00:00",
+  "entry": 0.008797,
+  "gate_dev_pct": -0.15
+ },
+ {
+  "id": 115,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T06:21:29.23583+00:00",
+  "entry": 0.60827,
+  "gate_dev_pct": -0.2
+ },
+ {
+  "id": 116,
+  "symbol": "WLD/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T06:21:29.584289+00:00",
+  "entry": 0.252141,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 117,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:18:30.011805+00:00",
+  "entry": 0.06619,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 118,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:18:31.330749+00:00",
+  "entry": 33.0243,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 119,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:18:32.263488+00:00",
+  "entry": 0.089566,
+  "gate_dev_pct": -1.41
+ },
+ {
+  "id": 120,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:18:33.255213+00:00",
+  "entry": 183.42864,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 121,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:18:34.652689+00:00",
+  "entry": 2.678511,
+  "gate_dev_pct": 0.62
+ },
+ {
+  "id": 122,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:18:36.081491+00:00",
+  "entry": 0.00135,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 123,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:18:36.924423+00:00",
+  "entry": 0.61156,
+  "gate_dev_pct": -0.45
+ },
+ {
+  "id": 124,
+  "symbol": "MON/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:18:37.888151+00:00",
+  "entry": 0.008797,
+  "gate_dev_pct": -0.16
+ },
+ {
+  "id": 125,
+  "symbol": "NIGHT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:18:39.22543+00:00",
+  "entry": 0.039306,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 126,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:30:24.435928+00:00",
+  "entry": 0.06461,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 127,
+  "symbol": "VVV/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:30:25.021864+00:00",
+  "entry": 33.07894,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 128,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:30:25.440101+00:00",
+  "entry": 0.027934,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 129,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:30:26.254348+00:00",
+  "entry": 183.42864,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 130,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T07:30:26.69979+00:00",
+  "entry": 2.633477,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 131,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:30:27.108152+00:00",
+  "entry": 0.00135,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 132,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:30:27.524788+00:00",
+  "entry": 0.61156,
+  "gate_dev_pct": -0.45
+ },
+ {
+  "id": 133,
+  "symbol": "MON/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:30:27.919464+00:00",
+  "entry": 0.008733,
+  "gate_dev_pct": -0.89
+ },
+ {
+  "id": 134,
+  "symbol": "NIGHT/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T07:30:28.31193+00:00",
+  "entry": 0.039306,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 140,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T14:40:49.465651+00:00",
+  "entry": 0.061385,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 141,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T14:40:51.042043+00:00",
+  "entry": 0.028575,
+  "gate_dev_pct": 0.4
+ },
+ {
+  "id": 142,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T14:40:52.953198+00:00",
+  "entry": 2.658151,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 143,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T14:40:54.454504+00:00",
+  "entry": 0.003104,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 144,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T14:40:55.00717+00:00",
+  "entry": 0.001346,
+  "gate_dev_pct": -0.52
+ },
+ {
+  "id": 145,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T14:40:55.986624+00:00",
+  "entry": 2.237755,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 146,
+  "symbol": "ICP/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T14:40:57.024116+00:00",
+  "entry": 1.420725,
+  "gate_dev_pct": -0.63
+ },
+ {
+  "id": 147,
+  "symbol": "WLD/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T14:40:57.575013+00:00",
+  "entry": 0.252341,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 148,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T14:40:58.102711+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 149,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:08:41.541371+00:00",
+  "entry": 0.028575,
+  "gate_dev_pct": 0.51
+ },
+ {
+  "id": 150,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:08:43.093547+00:00",
+  "entry": 0.091674,
+  "gate_dev_pct": 0.43
+ },
+ {
+  "id": 151,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:08:44.128589+00:00",
+  "entry": 2.646215,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 152,
+  "symbol": "PUMP/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:08:46.060335+00:00",
+  "entry": 0.003104,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 153,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:08:47.530689+00:00",
+  "entry": 0.060601,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 154,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:08:48.593195+00:00",
+  "entry": 0.001346,
+  "gate_dev_pct": -0.66
+ },
+ {
+  "id": 155,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:08:50.027619+00:00",
+  "entry": 2.237755,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 156,
+  "symbol": "KITE/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:08:51.009102+00:00",
+  "entry": 0.065531,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 157,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:08:51.558713+00:00",
+  "entry": 0.61156,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 158,
+  "symbol": "FET/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:08:52.087028+00:00",
+  "entry": 0.078883,
+  "gate_dev_pct": -0.1
+ },
+ {
+  "id": 159,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:37.725181+00:00",
+  "entry": 2.658151,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 160,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:39.085509+00:00",
+  "entry": 0.028575,
+  "gate_dev_pct": 0.51
+ },
+ {
+  "id": 161,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:40.13458+00:00",
+  "entry": 0.091674,
+  "gate_dev_pct": 0.43
+ },
+ {
+  "id": 162,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:41.172817+00:00",
+  "entry": 180.58845,
+  "gate_dev_pct": -1.74
+ },
+ {
+  "id": 163,
+  "symbol": "KITE/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:42.513201+00:00",
+  "entry": 0.066058,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 164,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:33:43.814123+00:00",
+  "entry": 0.001346,
+  "gate_dev_pct": -0.66
+ },
+ {
+  "id": 165,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:33:45.089365+00:00",
+  "entry": 2.196391,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 166,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:33:46.077607+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 167,
+  "symbol": "UNI/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:33:46.745758+00:00",
+  "entry": 4.593915,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 168,
+  "symbol": "S/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:33:47.719295+00:00",
+  "entry": 0.025912,
+  "gate_dev_pct": -0.3
+ },
+ {
+  "id": 169,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:54.868064+00:00",
+  "entry": 2.658151,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 170,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:56.216618+00:00",
+  "entry": 0.028575,
+  "gate_dev_pct": 0.51
+ },
+ {
+  "id": 171,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:57.55048+00:00",
+  "entry": 0.060601,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 172,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:33:58.863086+00:00",
+  "entry": 180.58845,
+  "gate_dev_pct": -1.74
+ },
+ {
+  "id": 173,
+  "symbol": "KITE/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:34:00.255148+00:00",
+  "entry": 0.066058,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 174,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:34:01.289772+00:00",
+  "entry": 0.001346,
+  "gate_dev_pct": -0.66
+ },
+ {
+  "id": 175,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:34:02.06532+00:00",
+  "entry": 2.237755,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 176,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:34:03.106196+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 177,
+  "symbol": "S/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:34:03.81963+00:00",
+  "entry": 0.025912,
+  "gate_dev_pct": -0.3
+ },
+ {
+  "id": 178,
+  "symbol": "MON/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:34:04.831932+00:00",
+  "entry": 0.009104,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 179,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:36:32.639266+00:00",
+  "entry": 2.658151,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 180,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:36:33.659307+00:00",
+  "entry": 0.028285,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 181,
+  "symbol": "TAO/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:36:34.92181+00:00",
+  "entry": 180.58845,
+  "gate_dev_pct": -1.74
+ },
+ {
+  "id": 182,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:36:36.223833+00:00",
+  "entry": 0.060601,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 183,
+  "symbol": "PENDLE/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T15:36:36.933333+00:00",
+  "entry": 0.984244,
+  "gate_dev_pct": 0.61
+ },
+ {
+  "id": 184,
+  "symbol": "ZBCN/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:36:37.668112+00:00",
+  "entry": 0.001346,
+  "gate_dev_pct": -0.66
+ },
+ {
+  "id": 185,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:36:38.330269+00:00",
+  "entry": 2.196391,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 186,
+  "symbol": "KITE/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:36:38.993976+00:00",
+  "entry": 0.065531,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 187,
+  "symbol": "ZRO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:36:40.006829+00:00",
+  "entry": 0.616944,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 188,
+  "symbol": "MON/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T15:36:40.97244+00:00",
+  "entry": 0.009104,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 189,
+  "symbol": "CC/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T20:57:32.322768+00:00",
+  "entry": 0.091674,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 190,
+  "symbol": "LIT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T20:57:33.365846+00:00",
+  "entry": 2.687839,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 191,
+  "symbol": "STRK/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T20:57:34.393546+00:00",
+  "entry": 0.059657,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 192,
+  "symbol": "SENT/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T20:57:35.517366+00:00",
+  "entry": 0.027497,
+  "gate_dev_pct": -1.23
+ },
+ {
+  "id": 193,
+  "symbol": "MON/USDT",
+  "direction": "LONG",
+  "created_at": "2026-12-27T20:57:36.724036+00:00",
+  "entry": 0.009177,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 194,
+  "symbol": "NEAR/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T20:57:37.75318+00:00",
+  "entry": 2.202373,
+  "gate_dev_pct": null
+ },
+ {
+  "id": 195,
+  "symbol": "UNI/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T20:57:39.193055+00:00",
+  "entry": 4.561275,
+  "gate_dev_pct": -0.84
+ },
+ {
+  "id": 196,
+  "symbol": "TAO/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T20:57:40.169213+00:00",
+  "entry": 183.30842,
+  "gate_dev_pct": -0.64
+ },
+ {
+  "id": 197,
+  "symbol": "KITE/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T20:57:41.083676+00:00",
+  "entry": 0.065531,
+  "gate_dev_pct": 0.0
+ },
+ {
+  "id": 198,
+  "symbol": "FET/USDT",
+  "direction": "SHORT",
+  "created_at": "2026-12-27T20:57:42.471383+00:00",
+  "entry": 0.078773,
+  "gate_dev_pct": 0.0
+ }
+]

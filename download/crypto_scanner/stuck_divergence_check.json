@@ -1,0 +1,86 @@
+{
+ "ZRO/USDT SHORT @2026-12-26T09:01": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "ETHFI/USDT SHORT @2026-12-26T09:01": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "NEAR/USDT SHORT @2026-12-26T09:21": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "ONDO/USDT SHORT @2026-12-26T15:09": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "LIT/USDT LONG @2026-12-26T23:57": {
+  "okx": "INIT_FAIL",
+  "gate": "LOSS",
+  "mexc": "LOSS",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "NEAR/USDT SHORT @2026-12-26T23:57": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "ZRO/USDT SHORT @2026-12-27T06:21": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "ZRO/USDT SHORT @2026-12-27T07:18": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "ZRO/USDT SHORT @2026-12-27T07:30": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "S/USDT SHORT @2026-12-27T15:33": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "S/USDT SHORT @2026-12-27T15:34": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ },
+ "FET/USDT SHORT @2026-12-27T20:57": {
+  "okx": "INIT_FAIL",
+  "gate": "WIN",
+  "mexc": "WIN",
+  "kucoin": "INIT_FAIL",
+  "bybit": "INIT_FAIL"
+ }
+}
