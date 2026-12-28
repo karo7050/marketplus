@@ -59,13 +59,18 @@ jobs:
       # It is publishable by design (RLS is the real protection) but must be
       # present as a Worker env var for /api/v1/auth/config to serve it.
       # Sync from GitHub Secrets so the value never appears in the repo.
+      # NOTE: secrets context is NOT usable in step-level `if` — the guard
+      # lives in the script instead (learned from startup_failure 52255100141).
       - name: Sync SUPABASE_ANON_KEY to Worker secret
-        if: ${{ secrets.SUPABASE_ANON_KEY != '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_ANON_KEY not set in GitHub Secrets — skipping sync"
+            exit 0
+          fi
           printf '%s' "$SUPABASE_ANON_KEY" | bunx wrangler secret put SUPABASE_ANON_KEY --name app
 
       - name: Deployment summary
