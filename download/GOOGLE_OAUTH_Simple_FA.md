@@ -57,33 +57,37 @@ MarketPlus
 
 ---
 
-## قدم ۳ — تنظیم «OAuth consent screen» (صفحه رضایت)
+## قدم ۳ — تنظیم «صفحه رضایت» در Google Auth Platform
 
-اینجا همان جایی است که گوگل «آدرس» می‌خواهد. با مقادیر کادری بالا پر می‌کنیم.
+> **توجه (مهم):** گوگل از سال ۲۰۲۵ این بخش را از «APIs & Services» به محصول جدیدی به نام **Google Auth Platform** منتقل کرده است. اگر آموزش‌های قدیمی می‌گویند «APIs & Services → Credentials»، دیگر آن مسیر وجود ندارد.
 
-1. در منوی سه‌خطی بالا-چپ (☰) بنویسید یا پیدا کنید: **APIs & Services** → آن را بزنید.
-2. در صفحه باز‌شده، از منوی سمت چپ **OAuth consent screen** را بزنید.
-   (اگر صفحه‌ای با نام **Google Auth Platform** و دکمه **Get started** آمد، همان را بزنید.)
-3. فرمی چندبخشی می‌بینید؛ این‌ها را پر کنید:
-   - **App information → App name:** پیست کنید: `MarketPlus`
+**راه سریع (پیشنهادی):** این لینک را باز کنید — مستقیم به صفحه موردنظر می‌رود:
+```
+https://console.cloud.google.com/auth/overview
+```
+(اگر پنجره‌ای باز شد که پروژه می‌پرسد، پروژه **MarketPlus** را انتخاب کنید.)
+
+1. اگر پیام **«Google Auth Platform not configured yet»** دیدید، دکمه **GET STARTED** را بزنید.
+2. ویزارد چند مرحله‌ای باز می‌شود؛ این‌ها را پر کنید:
+   - **App name:** پیست کنید: `MarketPlus`
    - **User support email / App support email:** ایمیل جیمیل خودتان را از لیست انتخاب کنید.
    - **Audience / User type:** گزینه **External** را انتخاب کنید. (Internal فقط برای شرکت‌های گوگل است.)
    - **Contact information:** همان ایمیل خودتان.
-4. بخش **App logo** را می‌توانید خالی بگذارید (اختیاری است).
-5. اگر فیلد **Application home page** یا **App domain** را دیدید (اجباری یا اختیاری)، این را پیست کنید:
+   - آخرش تیک پذیرش قوانین (User Data Policy) را بزنید و **CREATE** بزنید.
+3. بخش **App logo** را می‌توانید خالی بگذارید (اختیاری است).
+4. اگر در صفحه **Branding** فیلد **Application home page** را دیدید، این را پیست کنید:
    ```
    https://app.marketplus.workers.dev
    ```
    فیلدهای **Privacy Policy** و **Terms of Service** را خالی بگذارید.
-6. **CREATE** یا **SAVE** را بزنید تا مرحله تمام شود.
-7. بقیه مراحلی که می‌پرسد (مثل **Scopes/Data Access** یا **Analytics**) را بدون تغییر با **SAVE/CONTINUE** رد کنید.
 
 ### قدم ۳-۱ (خیلی مهم — بیشترین اشتباه اینجاست!)
 
 تا وقتی اپ در حالت **Testing** است، گوگل فقط اجازه ورود به ایمیل‌هایی را می‌دهد که شما به عنوان «کاربر آزمایشی» اضافه کنید. پس:
 
-1. در همان بخش (زیرمنوی **Audience** یا **Test users**) دکمه **Add users / ADD USERS** را بزنید.
-2. ایمیل جیمیل خودتان (و هر کس دیگری که می‌خواهد با گوگل وارد شود) را وارد و ذخیره کنید.
+1. در منوی سمت چپ **Audience** را بزنید.
+2. پایین صفحه در بخش **Test users** دکمه **+ Add users** را بزنید.
+3. ایمیل جیمیل خودتان (و هر کس دیگری که می‌خواهد با گوگل وارد شود) را وارد و **Save** کنید.
 
 > وضعیت اپ همان **Testing** بماند — نیازی به **Publish App** نیست و برای انتشار عمومی گوگل بررسی می‌خواهد که زمان‌بر است.
 
@@ -91,24 +95,33 @@ MarketPlus
 
 ## قدم ۴ — ساخت OAuth Client و گرفتن دو کد
 
-1. همان منوی سمت چپ (**APIs & Services**) → **Credentials** را بزنید.
-2. بالا روی **+ CREATE CREDENTIALS** کلیک کنید و از لیست **OAuth client ID** را انتخاب کنید.
-3. **Application type** را روی **Web application** بگذارید (خیلی مهم: Android یا iOS نه).
-4. در **Name** بنویسید: `MarketPlus Web`
-5. بخش **Authorized JavaScript origins** → دکمه **+ ADD URI** → پیست کنید:
+**راه سریع:** این لینک را باز کنید — مستقیم صفحه «Create OAuth client ID» باز می‌شود:
+```
+https://console.cloud.google.com/auth/clients/create
+```
+
+**یا از منوها:** منوی ☰ (سه‌خطی بالا-چپ) → در لیست منو **Google Auth Platform** را پیدا و بزنید → از منوی سمت چپ صفحه **Clients** را بزنید → دکمه **CREATE CLIENT** بالای صفحه.
+
+(اگر در منو نبود: کادر جستجوی بالای صفحه کنسول را بزنید، تایپ کنید `OAuth client` و اولین نتیجه مثل **Clients** یا **Create OAuth client ID** را انتخاب کنید — این روش همیشه جواب می‌دهد.)
+
+1. **Application type** را روی **Web application** بگذارید (خیلی مهم: Android یا iOS نه).
+2. در **Name** بنویسید: `MarketPlus Web`
+3. بخش **Authorized JavaScript origins** → دکمه **+ ADD URI** → پیست کنید:
    ```
    https://app.marketplus.workers.dev
    ```
    (اختیاری: یک ردیف دیگر هم اضافه کنید و `http://localhost:3000` را پیست کنید.)
-6. بخش **Authorized redirect URIs** → دکمه **+ ADD URI** → این را پیست کنید:
+4. بخش **Authorized redirect URIs** → دکمه **+ ADD URI** → این را پیست کنید:
    ```
    https://awkcnbqpfgelgadevgcn.supabase.co/auth/v1/callback
    ```
-7. **CREATE** را بزنید.
-8. پنجره‌ای باز می‌شود که دو مقدار نشان می‌دهد:
+5. **CREATE** را بزنید.
+6. پنجره‌ای باز می‌شود که دو مقدار نشان می‌دهد:
    - **Your Client ID** — چیزی شبیه `123456789-abc.apps.googleusercontent.com`
    - **Your Client Secret** — با حروف تصادفی
-   - هر دو را کپی و جایی (مثلاً Notepad) ذخیره کنید. (بعداً هم از ردیف همین کلاینت در صفحه Credentials با آیکون مداد قابل مشاهده است.)
+   - هر دو را بلافاصله کپی و جایی (مثلاً Notepad) ذخیره کنید.
+
+> **هشدار مهم:** گوگل از سال ۲۰۲۵ کلاینت‌سیکرت را فقط **یک بار** و همان لحظهٔ ساخت نشان می‌دهد؛ بعداً در لیست فقط چند حرف آخرش دیده می‌شود و به‌هیچ‌وجه قابل بازیابی نیست. اگر آن را از دست دادید، فقط می‌توانید از آیکون **Download JSON** در ردیف کلاینت (در صفحه Clients) فایلش را دانلود کنید، یا کلاینت را حذف و دوباره بسازید. پس همان لحظه در Notepad ذخیره کنید.
 
 ---
 
@@ -161,4 +174,5 @@ https://app.marketplus.workers.dev/login
 ## منابع رسمی
 
 - مستندات Supabase برای گوگل: https://supabase.com/docs/guides/auth/social-sign-in/auth-google
+- مستندات گوگل درباره منوی جدید Auth Platform: https://developers.google.com/workspace/guides/configure-oauth-consent
 - راهنمای قبلی (بخش ایمیل و SMTP): [FIX_AUTH_Google_and_Signup_FA.md](FIX_AUTH_Google_and_Signup_FA.md)
