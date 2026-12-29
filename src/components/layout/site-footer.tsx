@@ -19,16 +19,20 @@ export function SiteFooter() {
         <p className="text-center sm:text-right">
           For educational and research purposes only. Not financial advice.
         </p>
-        <nav className="flex items-center gap-3" aria-label="Footer">
-          <Link href="/scanner" className="hover:text-foreground">
-            Scanner
-          </Link>
-          <Link href="/signals" className="hover:text-foreground">
-            Signals
-          </Link>
-          <Link href="/news" className="hover:text-foreground">
-            News
-          </Link>
+        <nav className="flex flex-wrap items-center justify-center gap-1" aria-label="Footer">
+          {[
+            { href: "/scanner", label: "Scanner" },
+            { href: "/signals", label: "Signals" },
+            { href: "/news", label: "News" },
+          ].map((l) => (
+            <Link
+              key={l.href}
+              href={l.href}
+              className="rounded px-3 py-2 hover:bg-accent hover:text-foreground"
+            >
+              {l.label}
+            </Link>
+          ))}
         </nav>
       </div>
     </footer>

@@ -375,8 +375,9 @@ function LoginInner() {
       </Card>
 
       <p className="mt-4 text-center text-xs text-muted-foreground">
-        Public market data stays available to everyone. Your journal,
-        watchlist items, drawings and AI history are private per account.
+        Public market data stays available to everyone. Journal records are
+        stored per account in this browser (with optional Supabase sync); the
+        watchlist is shared platform-wide.
       </p>
     </div>
   );

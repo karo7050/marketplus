@@ -6,6 +6,10 @@ import {
   removeWatchlist,
   type WatchlistInput,
 } from "@/lib/platform-data";
+import {
+  extractBearerToken,
+  verifyAccessToken,
+} from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,9 +18,29 @@ export async function OPTIONS() {
   return optionsCors();
 }
 
-export async function GET() {
+/**
+ * Signed-in users get a PERSONAL watchlist: the verified server-side
+ * identity scopes every operation (never a client-claimed id). Anonymous
+ * callers keep the legacy shared-list behavior until migration 0005 adds
+ * the `user_id` column, after which scoping activates automatically.
+ */
+async function userIdFromRequest(request: Request): Promise<string | null> {
+  const token = extractBearerToken(request.headers.get("Authorization"));
+  if (!token) return null;
+  const user = await verifyAccessToken(token);
+  return user?.id ?? null;
+}
+
+export async function GET(request: Request) {
+  if (!rateLimit(request, "watchlist-get", 60, 60_000)) {
+    return jsonCors(
+      { error: "Rate limit exceeded — max 60 requests per minute" },
+      { status: 429 },
+    );
+  }
   try {
-    const data = await listWatchlist();
+    const userId = await userIdFromRequest(request);
+    const data = await listWatchlist(userId);
     return jsonCors(data);
   } catch (err) {
     return jsonCors(
@@ -45,13 +69,17 @@ export async function POST(request: Request) {
     if (!body?.symbol || typeof body.symbol !== "string") {
       return jsonCors({ error: "symbol is required" }, { status: 400 });
     }
-    const result = await addWatchlist({
-      symbol: String(body.symbol),
-      direction: typeof body.direction === "string" ? body.direction : undefined,
-      entry_price:
-        typeof body.entry_price === "number" ? body.entry_price : null,
-      stop_loss: typeof body.stop_loss === "number" ? body.stop_loss : null,
-    });
+    const userId = await userIdFromRequest(request);
+    const result = await addWatchlist(
+      {
+        symbol: String(body.symbol),
+        direction: typeof body.direction === "string" ? body.direction : undefined,
+        entry_price:
+          typeof body.entry_price === "number" ? body.entry_price : null,
+        stop_loss: typeof body.stop_loss === "number" ? body.stop_loss : null,
+      },
+      userId,
+    );
     return jsonCors(result, { status: result.ok ? 200 : 400 });
   } catch (err) {
     return jsonCors(
@@ -74,7 +102,8 @@ export async function DELETE(request: Request) {
     if (!Number.isFinite(id) || id <= 0) {
       return jsonCors({ error: "id query param is required" }, { status: 400 });
     }
-    const result = await removeWatchlist(id);
+    const userId = await userIdFromRequest(request);
+    const result = await removeWatchlist(id, userId);
     return jsonCors(result, { status: result.ok ? 200 : 400 });
   } catch (err) {
     return jsonCors(

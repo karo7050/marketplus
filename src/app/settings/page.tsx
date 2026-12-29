@@ -92,9 +92,9 @@ function SettingsInner() {
           </CardHeader>
           <CardContent>
             <p className="text-sm text-muted-foreground">
-              You are browsing without an account. Sign in to get private
-              journal sync, personal watchlist items, chart drawings and AI
-              history across all your devices.
+              You are browsing without an account. Sign in to sync your trading
+              journal across devices and to manage your account password.
+              Market data, scanner, signals, news and charts stay public.
             </p>
             <Button asChild className="mt-4">
               <Link href="/login">

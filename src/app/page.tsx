@@ -287,7 +287,7 @@ export default function DashboardPage() {
       )}
 
       {/* System monitoring */}
-      <SystemMonitor overviewTimestamp={overview?.timestamp ?? null} />
+      <SystemMonitor />
     </div>
   );
 }

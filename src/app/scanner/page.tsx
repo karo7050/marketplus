@@ -58,6 +58,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Star,
   X,
   Save,
 } from "lucide-react";
@@ -76,6 +77,11 @@ import {
   RsiCell,
   ConfidenceBar,
 } from "@/components/common/badges";
+import {
+  MiniCandles,
+  MiniTfToggle,
+  type MiniTf,
+} from "@/components/market/mini-candles";
 
 // ====== Filter model ====== //
 
@@ -703,6 +709,44 @@ export default function ScannerPage() {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
   const reqId = useRef(0);
+  const [miniTf, setMiniTf] = useState<MiniTf>("D");
+  const [watchState, setWatchState] = useState<
+    Record<string, "pending" | "added" | "error">
+  >({});
+  const [watchMsg, setWatchMsg] = useState<string | null>(null);
+
+  const addToWatchlist = useCallback(
+    async (
+      sym: string,
+      direction: string,
+      entry: number | null,
+      stop: number | null,
+    ) => {
+      setWatchState((s) => ({ ...s, [sym]: "pending" }));
+      try {
+        const r = await api.addWatch({
+          symbol: sym,
+          direction:
+            direction === "LONG" || direction === "SHORT" ? direction : "WATCH",
+          entry_price: entry,
+          stop_loss: stop,
+        });
+        if (r.ok) {
+          setWatchState((s) => ({ ...s, [sym]: "added" }));
+          setWatchMsg(`${sym} added to the watchlist.`);
+        } else {
+          setWatchState((s) => ({ ...s, [sym]: "error" }));
+          setWatchMsg(`${sym}: ${r.error ?? "failed to add"}`);
+        }
+      } catch (err) {
+        setWatchState((s) => ({ ...s, [sym]: "error" }));
+        setWatchMsg(
+          `${sym}: ${err instanceof Error ? err.message : "failed to add"}`,
+        );
+      }
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     const id = ++reqId.current;
@@ -710,7 +754,9 @@ export default function ScannerPage() {
       const data = await api.coins();
       if (id !== reqId.current) return;
       setCoins(data.coins);
-      setPage(1); // data changed — back to the first page
+      // Do NOT reset the page on refresh — a user on page 3 pressing
+      // Refresh should stay where they are. The clamp effect below keeps
+      // the index valid when filters shrink the row count.
       setError(null);
     } catch (err) {
       if (id !== reqId.current) return;
@@ -768,7 +814,11 @@ export default function ScannerPage() {
 
     const q = query.trim().toUpperCase();
     if (q) {
-      list = list.filter((c) => baseSymbol(c.symbol).includes(q));
+      list = list.filter(
+        (c) =>
+          baseSymbol(c.symbol).includes(q) ||
+          (c.name ?? "").toUpperCase().includes(q),
+      );
     }
 
     if (selected.length > 0) {
@@ -812,6 +862,9 @@ export default function ScannerPage() {
     () => sorted.slice(rangeStart, rangeEnd),
     [sorted, rangeStart, rangeEnd],
   );
+  // All pagination controls operate on safePage (not the raw `page` state),
+  // so a stale index after a filter change can never consume a click —
+  // no clamp effect is needed.
 
   const globalStats = useMemo(() => computeStats(coins), [coins]);
   const filteredStats = useMemo(() => computeStats(filtered), [filtered]);
@@ -1046,9 +1099,9 @@ export default function ScannerPage() {
                     setPage(1);
                     setQuery(e.target.value);
                   }}
-                  placeholder="Search symbol…"
+                  placeholder="Search symbol or name…"
                   className="h-9 pl-8"
-                  aria-label="Search coins by symbol"
+                  aria-label="Search coins by symbol or name"
                 />
               </div>
               <Button
@@ -1062,6 +1115,7 @@ export default function ScannerPage() {
                 <RotateCcw className="size-3.5" aria-hidden="true" />
                 Clear Filters
               </Button>
+              <MiniTfToggle value={miniTf} onChange={setMiniTf} />
               {/* Column visibility */}
               <Popover>
                 <PopoverTrigger asChild>
@@ -1339,6 +1393,21 @@ export default function ScannerPage() {
           </Collapsible>
         </CardHeader>
         <CardContent className="p-0">
+          {watchMsg && (
+            <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs">
+              <span className="min-w-0 flex-1 truncate" role="status">
+                {watchMsg}
+              </span>
+              <button
+                type="button"
+                onClick={() => setWatchMsg(null)}
+                aria-label="Dismiss message"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 8 }).map((_, i) => (
@@ -1362,7 +1431,7 @@ export default function ScannerPage() {
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="w-[120px]">
+                      <TableHead className="w-[200px]">
                         <SortHeader
                           label="Symbol"
                           sort="symbol"
@@ -1401,18 +1470,28 @@ export default function ScannerPage() {
                           onClick={() => router.push(href)}
                         >
                           <TableCell className="font-medium">
-                            <Link
-                              href={href}
-                              onClick={(e) => e.stopPropagation()}
-                              className="hover:underline"
-                            >
-                              {sym}
-                            </Link>
-                            {coin.signal_strength && (
-                              <span className="ml-1 text-[10px] text-muted-foreground">
-                                {coin.signal_strength}
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="hidden w-[96px] shrink-0 sm:block"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <MiniCandles symbol={sym} tf={miniTf} height={26} />
                               </span>
-                            )}
+                              <span className="min-w-0">
+                                <Link
+                                  href={href}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="hover:underline"
+                                >
+                                  {sym}
+                                </Link>
+                                {coin.signal_strength && (
+                                  <span className="ml-1 text-[10px] text-muted-foreground">
+                                    {coin.signal_strength}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
                           </TableCell>
                           {activeColumns.map((col) => (
                             <TableCell
@@ -1441,6 +1520,38 @@ export default function ScannerPage() {
                                   {bl}
                                 </span>
                               )}
+                              <button
+                                type="button"
+                                disabled={
+                                  watchState[sym] === "pending" ||
+                                  watchState[sym] === "added"
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void addToWatchlist(
+                                    sym,
+                                    coin.direction,
+                                    coin.entry_price,
+                                    coin.stop_loss,
+                                  );
+                                }}
+                                title={
+                                  watchState[sym] === "added"
+                                    ? "Added to watchlist"
+                                    : "Add to watchlist (with entry/stop levels)"
+                                }
+                                aria-label={`Add ${sym} to watchlist`}
+                                className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-long"
+                              >
+                                <Star
+                                  className={cn(
+                                    "size-3.5",
+                                    watchState[sym] === "added" && "fill-long text-long",
+                                    watchState[sym] === "error" && "text-short",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                              </button>
                             </div>
                           </TableCell>
                         </TableRow>
@@ -1462,7 +1573,7 @@ export default function ScannerPage() {
                     variant="outline"
                     size="sm"
                     className="h-8"
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    onClick={() => setPage(Math.max(1, safePage - 1))}
                     disabled={safePage <= 1}
                     aria-label="Previous page"
                   >
@@ -1473,9 +1584,7 @@ export default function ScannerPage() {
                     variant="outline"
                     size="sm"
                     className="h-8"
-                    onClick={() =>
-                      setPage((p) => Math.min(pageCount, p + 1))
-                    }
+                    onClick={() => setPage(Math.min(pageCount, safePage + 1))}
                     disabled={safePage >= pageCount}
                     aria-label="Next page"
                   >
@@ -1491,7 +1600,9 @@ export default function ScannerPage() {
 
       <p className="mt-3 text-center text-xs text-muted-foreground">
         Click any row to view the full multi-timeframe analysis for that coin.
-        Metric fields marked — are not populated yet (metrics migration pending).
+        The mini chart (1D/1W) links to the same chart. The star adds the coin
+        to your watchlist. Metric fields marked — are not populated yet (metrics
+        migration pending).
       </p>
     </div>
   );

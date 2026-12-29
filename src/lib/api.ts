@@ -10,6 +10,7 @@ import type {
   ScanResult,
   MarketOverview,
 } from "@/types";
+import { getSupabaseClient } from "@/lib/auth-client";
 
 const API_PREFIX = "/api/v1";
 
@@ -143,6 +144,19 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** Supabase access token header when the visitor is signed in (RLS-safe). */
+async function authHeaders(): Promise<Record<string, string>> {
+  try {
+    const sb = await getSupabaseClient();
+    if (!sb) return {};
+    const { data } = await sb.auth.getSession();
+    const token = data.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 // ---- Endpoints ----
 
 export interface HealthCheck {
@@ -196,16 +210,18 @@ export const api = {
 
   news: (limit = 20) => fetchJson<NewsResponse>(`/news?limit=${limit}`),
 
-  /** Real OHLCV candles for the interactive chart. */
-  klines: (symbol: string, interval: "15" | "60" | "240" | "D", limit = 200) =>
+  /** Real OHLCV candles for the interactive chart (15m/1h/4h/1d/1w). */
+  klines: (symbol: string, interval: "15" | "60" | "240" | "D" | "W", limit = 200) =>
     fetchJson<KlinesResponse>(
       `/market/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
     ),
 
-  // ---- Watchlist (Supabase-backed) ----
-  watchlist: () =>
-    fetchJson<{ entries: WatchlistEntry[]; count: number }>("/watchlist"),
-  addWatch: (input: {
+  // ---- Watchlist (Supabase-backed; personal scope when signed in) ----
+  watchlist: async () =>
+    fetchJson<{ entries: WatchlistEntry[]; count: number }>("/watchlist", {
+      headers: await authHeaders(),
+    }),
+  addWatch: async (input: {
     symbol: string;
     direction?: "LONG" | "SHORT" | "WATCH";
     entry_price?: number | null;
@@ -214,11 +230,15 @@ export const api = {
     fetchJson<{ ok: boolean; error?: string }>("/watchlist", {
       method: "POST",
       body: JSON.stringify(input),
+      headers: await authHeaders(),
     }),
-  removeWatch: (id: number) =>
+  removeWatch: async (id: number) =>
     fetchJson<{ ok: boolean; error?: string }>(
       `/watchlist?id=${id}`,
-      { method: "DELETE" },
+      {
+        method: "DELETE",
+        headers: await authHeaders(),
+      },
     ),
 
   // ---- Agents console ----

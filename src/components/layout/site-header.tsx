@@ -244,8 +244,8 @@ function UserMenu() {
 
   if (status === "anon") {
     return (
-      <Button asChild variant="outline" size="sm">
-        <Link href="/login">
+      <Button asChild variant="outline" size="sm" className="min-h-9">
+        <Link href="/login" aria-label="Sign in">
           <LogIn className="size-4" aria-hidden="true" />
           <span className="hidden sm:inline">Sign in</span>
         </Link>
@@ -363,10 +363,23 @@ function LiveStatusBadge() {
   );
 }
 
-function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
+function NavLinks({
+  onNavigate,
+  variant = "desktop",
+}: {
+  onNavigate?: () => void;
+  variant?: "desktop" | "sheet";
+}) {
   const pathname = usePathname();
   return (
-    <nav className="flex items-center gap-1" aria-label="Primary">
+    <nav
+      className={cn(
+        // "sheet": vertical stack — a horizontal row of 8 links cannot fit a
+        // 288px drawer (only the first two were reachable — critical bug).
+        variant === "sheet" ? "flex flex-col gap-1" : "flex items-center gap-1",
+      )}
+      aria-label="Primary"
+    >
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon;
         const active =
@@ -379,14 +392,18 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
             href={item.href}
             onClick={onNavigate}
             className={cn(
-              "inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+              "rounded-md font-medium transition-colors",
+              variant === "sheet"
+                ? // >=44px touch targets, full-width rows
+                  "flex min-h-11 items-center gap-3 px-3 text-sm"
+                : "inline-flex items-center gap-2 px-3 py-2 text-sm",
               active
                 ? "bg-primary/15 text-primary"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
             )}
             aria-current={active ? "page" : undefined}
           >
-            <Icon className="size-4" aria-hidden="true" />
+            <Icon className="size-4 shrink-0" aria-hidden="true" />
             <span>{item.label}</span>
           </Link>
         );
@@ -410,7 +427,7 @@ export function SiteHeader() {
           <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
             <Activity className="size-5" aria-hidden="true" />
           </span>
-          <span className="hidden sm:flex flex-col leading-none">
+          <span className="hidden lg:flex flex-col leading-none">
             <span className="text-sm font-semibold tracking-tight">
               MarketPlus
             </span>
@@ -423,8 +440,8 @@ export function SiteHeader() {
         {/* Global search (desktop) */}
         <GlobalSearch />
 
-        {/* Desktop nav */}
-        <div className="hidden md:flex md:items-center md:gap-1">
+        {/* Desktop nav — lg+ only (768-1024px overflowed the header) */}
+        <div className="hidden lg:flex lg:items-center lg:gap-1">
           <NavLinks />
         </div>
 
@@ -439,13 +456,16 @@ export function SiteHeader() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="md:hidden"
+                className="size-10 lg:hidden"
                 aria-label="Open navigation menu"
               >
                 <Menu className="size-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="w-72 bg-background">
+            <SheetContent
+              side="left"
+              className="w-72 max-w-[85vw] overflow-y-auto bg-background"
+            >
               <SheetHeader>
                 <SheetTitle className="flex items-center gap-2 text-left">
                   <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
@@ -467,9 +487,9 @@ export function SiteHeader() {
                   onNavigate={() => setOpen(false)}
                 />
               </div>
-              <div className="mt-4 flex flex-col gap-1 px-2">
-                <NavLinks onNavigate={() => setOpen(false)} />
-              </div>
+              <nav className="mt-4 flex flex-col gap-1 px-2 pb-6" aria-label="Mobile">
+                <NavLinks variant="sheet" onNavigate={() => setOpen(false)} />
+              </nav>
             </SheetContent>
           </Sheet>
         </div>

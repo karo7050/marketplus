@@ -122,6 +122,10 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Prevent accidental horizontal page scroll on narrow screens without
+       breaking position:sticky (unlike overflow-x: hidden, `clip` does not
+       create a scroll container). */
+    overflow-x: clip;
   }
 }
 

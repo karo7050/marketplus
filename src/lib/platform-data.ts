@@ -306,21 +306,43 @@ export async function agentsStatus(): Promise<AgentStatus> {
 
 // ---- User watchlist CRUD (Supabase `watchlist` table) ----
 
-export async function listWatchlist(): Promise<{
+// Per-user scoping activates gracefully once migration 0005 adds the
+// `user_id` column. Until then the list behaves exactly as before (shared),
+// so nothing breaks and no data is lost.
+let userColCache: boolean | undefined;
+async function watchlistHasUserColumn(
+  sb: ReturnType<typeof getSupabase>,
+): Promise<boolean> {
+  if (!sb) return false;
+  if (userColCache !== undefined) return userColCache;
+  const { error } = await sb.from("watchlist").select("id,user_id").limit(1);
+  userColCache = !error;
+  return userColCache;
+}
+
+export async function listWatchlist(
+  userId?: string | null,
+): Promise<{
   entries: WatchlistEntry[];
   count: number;
 }> {
   const sb = getSupabase();
   if (!sb) return { entries: [], count: 0 };
 
-  const { data, error } = await sb
-    .from("watchlist")
-    .select("*")
-    .order("added_at", { ascending: false })
-    .limit(200);
+  const scoped = Boolean(userId) && (await watchlistHasUserColumn(sb));
+  let query = sb.from("watchlist").select("*").order("added_at", {
+    ascending: false,
+  });
+  if (scoped) query = query.eq("user_id", userId as string);
+  const { data, error } = await query.limit(200);
   if (error || !data) {
     if (error) console.error("[platform] watchlist query error:", error.message);
-    return { entries: [], count: 0 };
+    // Fail loudly instead of masking a broken database as an empty list —
+    // the route translates thrown errors into a 500 with a real message,
+    // which the UI renders as an honest error state (not "watchlist empty").
+    throw new Error(
+      error ? `Watchlist query failed: ${error.message}` : "Watchlist query returned no data",
+    );
   }
 
   const map: Map<string, TickerEntry> = await getTickerMap();
@@ -352,16 +374,21 @@ export interface WatchlistInput {
 
 export async function addWatchlist(
   input: WatchlistInput,
+  userId?: string | null,
 ): Promise<{ ok: boolean; error?: string; entry?: WatchlistEntry }> {
   const sb = getSupabase();
   if (!sb) return { ok: false, error: "Supabase not configured" };
+  const scoped = Boolean(userId) && (await watchlistHasUserColumn(sb));
 
   // Hard cap: a public, unauthenticated write endpoint must not be able to
   // flood the table. 60 tracked coins is far beyond any real use.
+  // (Per-user scope counts that user's rows; otherwise the shared table.)
   try {
-    const { count } = await sb
+    let countQuery = sb
       .from("watchlist")
       .select("id", { count: "exact", head: true });
+    if (scoped) countQuery = countQuery.eq("user_id", userId as string);
+    const { count } = await countQuery;
     if (typeof count === "number" && count >= 60) {
       return {
         ok: false,
@@ -400,7 +427,7 @@ export async function addWatchlist(
   const stopLoss = numOrNull(input.stop_loss);
 
   const now = new Date().toISOString();
-  const row = {
+  const row: Record<string, unknown> = {
     symbol: `${symbol}/USDT`,
     direction,
     entry_price: entryPrice,
@@ -409,14 +436,14 @@ export async function addWatchlist(
     added_at: now,
     last_update: now,
   };
+  if (scoped) row.user_id = userId;
 
-  // Keep one row per symbol (update in place when it already exists).
+  // Keep one row per symbol PER SCOPE (update in place when it exists).
+  // Without scoping the lookup must stay symbol-only (shared-list behavior).
   try {
-    const { data: existing } = await sb
-      .from("watchlist")
-      .select("id")
-      .eq("symbol", row.symbol)
-      .maybeSingle();
+    let existingQuery = sb.from("watchlist").select("id").eq("symbol", row.symbol);
+    if (scoped) existingQuery = existingQuery.eq("user_id", userId as string);
+    const { data: existing } = await existingQuery.maybeSingle();
     if (existing?.id) {
       const { error: updErr } = await sb
         .from("watchlist")
@@ -438,9 +465,15 @@ export async function addWatchlist(
 
 export async function removeWatchlist(
   id: number,
+  userId?: string | null,
 ): Promise<{ ok: boolean; error?: string }> {
   const sb = getSupabase();
   if (!sb) return { ok: false, error: "Supabase not configured" };
-  const { error } = await sb.from("watchlist").delete().eq("id", id);
+  const scoped = Boolean(userId) && (await watchlistHasUserColumn(sb));
+  // When scoped, a user may only delete their OWN row — the filter makes
+  // foreign rows untouchable even with a guessed id.
+  let delQuery = sb.from("watchlist").delete().eq("id", id);
+  if (scoped) delQuery = delQuery.eq("user_id", userId as string);
+  const { error } = await delQuery;
   return error ? { ok: false, error: error.message } : { ok: true };
 }

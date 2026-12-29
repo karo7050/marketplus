@@ -405,6 +405,7 @@ const OKX_INTERVAL: Record<KlineInterval, string> = {
   "60": "1H",
   "240": "4H",
   D: "1D",
+  W: "1W",
 };
 // OKX /market/candles caps limit at 300 rows per request.
 const OKX_MAX_LIMIT = 300;
@@ -752,7 +753,7 @@ export async function getTickerMap(): Promise<Map<string, TickerEntry>> {
 //           (Both field layouts verified via curl during development; rows are
 //           normalized and sorted ascending regardless of provider order.)
 
-export type KlineInterval = "15" | "60" | "240" | "D";
+export type KlineInterval = "15" | "60" | "240" | "D" | "W";
 
 export interface KlineResult {
   source: string; // "bybit" | "binance.vision" | "binance"
@@ -767,6 +768,7 @@ const BYBIT_INTERVAL: Record<KlineInterval, string> = {
   "60": "60",
   "240": "240",
   D: "D",
+  W: "W",
 };
 
 const BINANCE_INTERVAL: Record<KlineInterval, string> = {
@@ -774,6 +776,7 @@ const BINANCE_INTERVAL: Record<KlineInterval, string> = {
   "60": "1h",
   "240": "4h",
   D: "1d",
+  W: "1w",
 };
 
 function parseCandles(rows: unknown[][]): Candle[] {
@@ -1047,7 +1050,12 @@ export const scannerData = {
 
     if (error || !data) {
       if (error) console.error("[scanner-data] coins query error:", error.message);
-      return { coins: [], count: 0 };
+      // Fail loudly instead of masking a broken database as an empty list:
+      // the route translates thrown errors into a 500, which the scanner UI
+      // renders as an honest ErrorState with retry.
+      throw new Error(
+        error ? `Signals query failed: ${error.message}` : "Signals query returned no data",
+      );
     }
 
     // Dedupe by symbol (keep the latest)

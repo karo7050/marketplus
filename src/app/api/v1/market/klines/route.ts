@@ -1,10 +1,11 @@
 import { jsonCors, optionsCors } from "@/lib/cors";
 import { fetchKlines } from "@/lib/scanner-data";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-const VALID_INTERVALS = new Set(["15", "60", "240", "D"]);
+const VALID_INTERVALS = new Set(["15", "60", "240", "D", "W"]);
 
 export async function OPTIONS() {
   return optionsCors();
@@ -13,11 +14,19 @@ export async function OPTIONS() {
 /**
  * GET /api/v1/market/klines?symbol=BTC&interval=60&limit=200
  *
- * Real OHLCV candles for the interactive chart (Bybit -> Binance mirror chain,
- * 60s isolate cache upstream). No synthetic candles are ever generated — when
- * both providers fail the route honestly reports unavailability.
+ * Real OHLCV candles for the interactive chart (Bybit -> OKX -> Binance
+ * mirror chain, 60s isolate cache upstream). No synthetic candles are ever
+ * generated — when all providers fail the route honestly reports
+ * unavailability. Rate limited per IP (the mini-chart feature fans out
+ * per-symbol requests, so this guards the upstream providers).
  */
 export async function GET(request: Request) {
+  if (!rateLimit(request, "klines", 60, 60_000)) {
+    return jsonCors(
+      { error: "Rate limit exceeded — max 60 kline requests per minute" },
+      { status: 429 },
+    );
+  }
   try {
     const url = new URL(request.url);
     const symbol = (url.searchParams.get("symbol") || "").trim();
@@ -35,14 +44,14 @@ export async function GET(request: Request) {
     }
     if (!VALID_INTERVALS.has(interval)) {
       return jsonCors(
-        { error: "Invalid 'interval' — use 15 | 60 | 240 | D" },
+        { error: "Invalid 'interval' — use 15 | 60 | 240 | D | W" },
         { status: 400 },
       );
     }
 
     const result = await fetchKlines(
       symbol.toUpperCase(),
-      interval as "15" | "60" | "240" | "D",
+      interval as "15" | "60" | "240" | "D" | "W",
       limit,
     );
 
