@@ -82,6 +82,19 @@ class UnifiedScanner:
             # 3. SMC
             smc_data = SMCAnalyzer.analyze_multi_tf(tf_data)
 
+            # 3b. G2-SHADOW (2026-12-30, مصوب مالک): ساختار علّی بدون ری‌پینت
+            # در کنار نسخهٔ فعلی محاسبه و فقط ثبت می‌شود — هیچ تأثیری روی امتیاز یا
+            # تصمیم ندارد. هدف: پایش نرخ واگرایی smc_old vs causal برای ~۲ هفته
+            # تا سوییچ نهایی با شواهد انجام شود (گزارش حسابرسی C.1/G2).
+            causal_data = {}
+            self._shadow_diff = None
+            try:
+                from causal_pivots import analyze_multi_tf_causal, shadow_diff
+                causal_data = analyze_multi_tf_causal(tf_data)
+                self._shadow_diff = shadow_diff(smc_data, causal_data)
+            except Exception as _sh_err:
+                logger.debug(f"causal shadow failed for {symbol}: {_sh_err}")
+
             # 4. پرایس اکشن
             df_1h = tf_data.get('1h')
             df_15m = tf_data.get('15m')
@@ -447,6 +460,11 @@ class UnifiedScanner:
             except Exception as _metrics_err:
                 logger.debug(f"metrics build failed for {symbol}: {_metrics_err}")
 
+            # G2-SHADOW ثبت: واگرایی ساختار قدیم/علّی فقط در ستون smc_shadow
+            # (JSONB) و نه در امتیازدهی — پایش ۲ هفته‌ای تا سوییچ causal
+            if self._shadow_diff:
+                metrics['smc_shadow'] = self._shadow_diff
+
             # ذخیره داده‌ها
             decision.data = {
                 'long_score': long_score,
@@ -456,6 +474,7 @@ class UnifiedScanner:
                 'metrics': metrics,
                 'trend': trend,
                 'smc': smc_data,
+                'causal': causal_data,
                 'pa_1h': pa_1h,
                 'flow': flow_data,
                 'oi': oi_data,

@@ -17,14 +17,40 @@ from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+# ccxt unified fallback instance (lazy, cached) — C.11 گزارش حسابرسی
+_CCXT_FALLBACK_EX = None
+_CCXT_FALLBACK_TRIED = False
+
+
+def _get_ccxt_fallback():
+    """نمونهٔ ccxt سواپ OKX برای متدهای یکپارچه (fetch_funding_rate / fetch_open_interest).
+    زنجیرهٔ fallback: Bybit REST → ccxt unified → OKX REST دستی.
+    Lazy + کش؛ lazy تا ایمپورت ccxt مسیرهای دیگر را سنگین نکند."""
+    global _CCXT_FALLBACK_EX, _CCXT_FALLBACK_TRIED
+    if not _CCXT_FALLBACK_TRIED:
+        _CCXT_FALLBACK_TRIED = True
+        try:
+            import ccxt
+            ex = ccxt.okx({'enableRateLimit': True,
+                           'options': {'defaultType': 'swap'}})
+            ex.load_markets()
+            _CCXT_FALLBACK_EX = ex
+        except Exception as e:
+            logger.debug(f"ccxt unified fallback init failed: {e}")
+            _CCXT_FALLBACK_EX = None
+    return _CCXT_FALLBACK_EX
+
 
 class OIFundingAnalyzer:
-    """تحلیل Open Interest و Funding Rate — Bybit اول، OKX fallback.
+    """تحلیل Open Interest و Funding Rate — Bybit اول، ccxt unified و OKX fallback.
 
     نکته تولید (2026-12-30): API بایت بیت روی رانرهای GitHub Actions
     (IP آمریکا) با 403 بلاک می‌شود؛ در نبود Coinalyze دیگر هیچ funding
-    واقعی ثبت نمی‌شد. OKX پابلیک REST بدون کلید کار می‌کند و به‌عنوان
-    منبع دوم استفاده می‌شود (داده واقعی، نه عدد ساختگی)."""
+    واقعی ثبت نمی‌شد. لایه‌های fallback به ترتیب:
+      1) Bybit V5 REST (وقتی IP بلاک نباشد)
+      2) ccxt unified (fetch_funding_rate / fetch_open_interest روی OKX-SWAP) — C.11
+      3) OKX public REST دستی (بدون کلید)
+    همهٔ منابع دادهٔ واقعی می‌دهند؛ پوشش‌نداشتن هر کوین صادقانه null می‌ماند."""
 
     # Bybit V5 API endpoints (رایگان، نیاز به کلید ندارد)
     BYBIT_OI_URL = "https://api.bybit.com/v5/market/open-interest"
@@ -32,6 +58,45 @@ class OIFundingAnalyzer:
     # OKX public REST (رایگان، بدون کلید) — fallback وقتی Bybit بلاک است
     OKX_FUNDING_URL = "https://www.okx.com/api/v5/public/funding-rate"
     OKX_OI_URL = "https://www.okx.com/api/v5/public/open-interest"
+
+    @staticmethod
+    def _apply_funding_analysis(result: Dict, funding_rate: float) -> None:
+        """نگاشت تحلیل funding — مشترک بین Bybit/ccxt/OKX تا مقیاس یکسان بماند."""
+        result['funding_rate'] = funding_rate
+        if funding_rate < -0.0005:
+            result['funding_analysis'] = f'Funding منفی قوی ({funding_rate*100:.4f}%) - احتمال فشار شورت زیاد، کف محتمل'
+            result['funding_score'] = 2  # برای لانگ
+        elif funding_rate < -0.0001:
+            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم شورت'
+            result['funding_score'] = 1
+        elif funding_rate > 0.001:
+            result['funding_analysis'] = f'Funding مثبت قوی ({funding_rate*100:.4f}%) - احتمال فشار لانگ زیاد، سقف محتمل'
+            result['funding_score'] = -2
+        elif funding_rate > 0.0003:
+            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم لانگ'
+            result['funding_score'] = -1
+        else:
+            result['funding_analysis'] = f'Funding نزدیک صفر ({funding_rate*100:.4f}%) - متعادل'
+            result['funding_score'] = 0
+
+    @staticmethod
+    def _apply_oi_analysis(result: Dict, oi_usd: float, oi_token: Optional[float] = None) -> None:
+        """نگاشت تحلیل OI — مشترک بین منابع تا آستانه‌ها یکسان بماند."""
+        result['oi_usd'] = oi_usd
+        if oi_token:
+            result['oi_token'] = oi_token
+        if oi_usd > 500_000_000:
+            result['oi_analysis'] = 'OI بسیار بالا (نقدینگی قوی فیوچرز)'
+            result['oi_score'] = 2
+        elif oi_usd > 100_000_000:
+            result['oi_analysis'] = 'OI بالا (نقدینگی مناسب)'
+            result['oi_score'] = 1
+        elif oi_usd > 10_000_000:
+            result['oi_analysis'] = 'OI متوسط'
+            result['oi_score'] = 0
+        else:
+            result['oi_analysis'] = 'OI پایین (ریسک نقدینگی)'
+            result['oi_score'] = -1
 
     @staticmethod
     def fetch_oi_and_funding(symbol: str) -> Dict:
@@ -71,22 +136,7 @@ class OIFundingAnalyzer:
                         price = OIFundingAnalyzer._get_current_price(ticker)
                         if price and oi_token:
                             oi_usd = oi_token * price
-                            result['oi_token'] = oi_token
-                            result['oi_usd'] = oi_usd
-
-                            # تحلیل OI
-                            if oi_usd > 500_000_000:
-                                result['oi_analysis'] = 'OI بسیار بالا (نقدینگی قوی فیوچرز)'
-                                result['oi_score'] = 2
-                            elif oi_usd > 100_000_000:
-                                result['oi_analysis'] = 'OI بالا (نقدینگی مناسب)'
-                                result['oi_score'] = 1
-                            elif oi_usd > 10_000_000:
-                                result['oi_analysis'] = 'OI متوسط'
-                                result['oi_score'] = 0
-                            else:
-                                result['oi_analysis'] = 'OI پایین (ریسک نقدینگی)'
-                                result['oi_score'] = -1
+                            OIFundingAnalyzer._apply_oi_analysis(result, oi_usd, oi_token)
         except Exception as e:
             logger.debug(f"خطا در دریافت OI برای {symbol}: {e}")
 
@@ -106,31 +156,52 @@ class OIFundingAnalyzer:
                         funding_rate = float(t.get('fundingRate', 0))
                         next_funding = t.get('nextFundingTime')
 
-                        result['funding_rate'] = funding_rate
                         result['next_funding_time'] = next_funding
-
-                        # تحلیل Funding Rate
-                        # Funding منفی = شورت‌ها به لانگ‌ها پرداخت می‌کنند (احتمال کف)
-                        # Funding مثبت = لانگ‌ها به شورت‌ها پرداخت می‌کنند (احتمال سقف)
-                        if funding_rate < -0.0005:
-                            result['funding_analysis'] = f'Funding منفی قوی ({funding_rate*100:.4f}%) - احتمال فشار شورت زیاد، کف محتمل'
-                            result['funding_score'] = 2  # برای لانگ
-                        elif funding_rate < -0.0001:
-                            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم شورت'
-                            result['funding_score'] = 1
-                        elif funding_rate > 0.001:
-                            result['funding_analysis'] = f'Funding مثبت قوی ({funding_rate*100:.4f}%) - احتمال فشار لانگ زیاد، سقف محتمل'
-                            result['funding_score'] = -2  # برای شورت
-                        elif funding_rate > 0.0003:
-                            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم لانگ'
-                            result['funding_score'] = -1
-                        else:
-                            result['funding_analysis'] = f'Funding نزدیک صفر ({funding_rate*100:.4f}%) - متعادل'
-                            result['funding_score'] = 0
+                        OIFundingAnalyzer._apply_funding_analysis(result, funding_rate)
         except Exception as e:
             logger.debug(f"خطا در دریافت Funding برای {symbol}: {e}")
 
-        # ---- OKX fallback (Bybit بلاک/خطا) ----
+        # ---- لایهٔ دوم: ccxt unified (C.11) — fetch_funding_rate/fetch_open_interest ----
+        unified_symbol = f"{base}/USDT:USDT"  # استاندارد ccxt برای سواپ USDⓈ-M
+        if result['funding_rate'] is None:
+            ex = _get_ccxt_fallback()
+            if ex:
+                try:
+                    fr = ex.fetch_funding_rate(unified_symbol)
+                    if fr and fr.get('fundingRate') is not None:
+                        OIFundingAnalyzer._apply_funding_analysis(result, float(fr['fundingRate']))
+                        result['funding_source'] = 'okx-ccxt'
+                except Exception as e:
+                    logger.debug(f"ccxt unified funding ناموفق برای {symbol}: {e}")
+
+        if result['oi_usd'] is None:
+            ex = _get_ccxt_fallback()
+            if ex:
+                try:
+                    oi = ex.fetch_open_interest(unified_symbol)
+                    if oi:
+                        oi_value = oi.get('openInterestValue')
+                        oi_amount = oi.get('openInterestAmount')
+                        if oi_value and float(oi_value) > 0:
+                            OIFundingAnalyzer._apply_oi_analysis(
+                                result, float(oi_value),
+                                float(oi_amount) if oi_amount else None)
+                            result['oi_source'] = 'okx-ccxt'
+                        elif oi_amount and float(oi_amount) > 0:
+                            # تبدیل با قیمت اخیر سواپ
+                            try:
+                                tk = ex.fetch_ticker(unified_symbol)
+                                px = float(tk.get('last') or 0)
+                                if px > 0:
+                                    OIFundingAnalyzer._apply_oi_analysis(
+                                        result, float(oi_amount) * px, float(oi_amount))
+                                    result['oi_source'] = 'okx-ccxt'
+                            except Exception:
+                                pass
+                except Exception as e:
+                    logger.debug(f"ccxt unified OI ناموفق برای {symbol}: {e}")
+
+        # ---- لایهٔ سوم: OKX public REST دستی (Bybit بلاک/خطا) ----
         if result['funding_rate'] is None:
             try:
                 fx = requests.get(
@@ -143,24 +214,9 @@ class OIFundingAnalyzer:
                     rows = fx_data.get('data') or []
                     if rows:
                         funding_rate = float(rows[0].get('fundingRate', 0) or 0)
-                        result['funding_rate'] = funding_rate
                         result['funding_source'] = 'okx'
                         # همان مقیاس تحلیل Bybit (علامت معنا دارد)
-                        if funding_rate < -0.0005:
-                            result['funding_analysis'] = f'Funding منفی قوی ({funding_rate*100:.4f}%) - احتمال فشار شورت زیاد، کف محتمل'
-                            result['funding_score'] = 2
-                        elif funding_rate < -0.0001:
-                            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم شورت'
-                            result['funding_score'] = 1
-                        elif funding_rate > 0.001:
-                            result['funding_analysis'] = f'Funding مثبت قوی ({funding_rate*100:.4f}%) - احتمال فشار لانگ زیاد، سقف محتمل'
-                            result['funding_score'] = -2
-                        elif funding_rate > 0.0003:
-                            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم لانگ'
-                            result['funding_score'] = -1
-                        else:
-                            result['funding_analysis'] = f'Funding نزدیک صفر ({funding_rate*100:.4f}%) - متعادل'
-                            result['funding_score'] = 0
+                        OIFundingAnalyzer._apply_funding_analysis(result, funding_rate)
             except Exception as e:
                 logger.debug(f"OKX funding fallback ناموفق برای {symbol}: {e}")
 
@@ -177,21 +233,10 @@ class OIFundingAnalyzer:
                     if rows:
                         oi_usd = float(rows[0].get('oiUsd', 0) or 0)
                         if oi_usd > 0:
-                            result['oi_usd'] = oi_usd
-                            result['oi_token'] = float(rows[0].get('oiCcy', 0) or 0)
                             result['oi_source'] = 'okx'
-                            if oi_usd > 500_000_000:
-                                result['oi_analysis'] = 'OI بسیار بالا (نقدینگی قوی فیوچرز)'
-                                result['oi_score'] = 2
-                            elif oi_usd > 100_000_000:
-                                result['oi_analysis'] = 'OI بالا (نقدینگی مناسب)'
-                                result['oi_score'] = 1
-                            elif oi_usd > 10_000_000:
-                                result['oi_analysis'] = 'OI متوسط'
-                                result['oi_score'] = 0
-                            else:
-                                result['oi_analysis'] = 'OI پایین (ریسک نقدینگی)'
-                                result['oi_score'] = -1
+                            OIFundingAnalyzer._apply_oi_analysis(
+                                result, oi_usd, float(rows[0].get('oiCcy', 0) or 0)
+                            )
             except Exception as e:
                 logger.debug(f"OKX OI fallback ناموفق برای {symbol}: {e}")
 
@@ -222,7 +267,7 @@ class OIFundingAnalyzer:
         تحلیل ترکیبی OI + Funding + تغییر قیمت
         - OI بالا + قیمت صعودی = روند صعودی قوی (پول هوشمند وارد می‌شود)
         - OI بالا + قیمت نزولی = روند نزولی قوی (پول هوشمند شورت می‌کند)
-        - OI پایین + قیمت صعودی = رالی بدون پشتوانان (خطرناک)
+        - OI پایین + قیمت صعودی = رالی بدون پشتوانه (خطرناک)
         - OI در حال کاهش + قیمت تغییر = بسته شدن پوزیشن‌ها (خروج پول)
         """
         oi_usd = oi_data.get('oi_usd', 0)

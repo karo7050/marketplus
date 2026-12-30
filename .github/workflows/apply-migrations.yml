@@ -1,0 +1,38 @@
+name: Apply Supabase migrations (additive)
+
+# مهاجرت‌های additive (0001→0013، همه if-not-exists) را idempotent اعمال می‌کند.
+# پیش‌نیاز: secret SUPABASE_DB_URL (Connection string → URI از پنل Supabase).
+# بدون آن secret، این جاب فقط لیست مهاجرت‌های در انتظار + راهنمای SQL Editor می‌دهد.
+# نکته: مهاجرت‌های 0001-0011 قبلاً روی DB اعمال شده‌اند؛ tracking در schema_migrations
+# از امروز شروع می‌شود — اعمال مجدد هر فایل امن است (همه‌چیز if not exists).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "supabase/migrations/**"
+      - "scripts/apply_migrations.py"
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install psycopg2
+        run: pip install psycopg2-binary
+
+      - name: Apply pending migrations
+        run: python3 scripts/apply_migrations.py

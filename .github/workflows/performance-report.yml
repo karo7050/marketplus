@@ -1,0 +1,61 @@
+name: Performance report (G3)
+
+# WR/PF/DD/expectancy روی سیگنال‌های settled (گزارش حسابرسی C.5).
+# فقط-خواندن از Supabase؛ خروجی JSON + MD به‌صورت artifact.
+# هر متریک با دو پیاده‌سازی مستقل cross-check می‌شود؛ نتیجه داخل گزارش است.
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Limit to last N days (empty = all history)'
+        required: false
+        default: ''
+        type: string
+  schedule:
+    # دوشنبه‌ها 05:30 UTC — گزارش هفتگی
+    - cron: '30 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install supabase python-dotenv pandas numpy
+
+      - name: Generate performance report
+        working-directory: download/crypto_scanner
+        run: |
+          DAYS="${{ github.event.inputs.days || '' }}"
+          if [ -n "$DAYS" ]; then
+            python3 performance_report.py --days "$DAYS"
+          else
+            python3 performance_report.py
+          fi
+
+      - name: Upload report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-report-${{ github.run_id }}
+          path: download/crypto_scanner/output/performance_report_*.md
+          retention-days: 90
+          if-no-files-found: ignore

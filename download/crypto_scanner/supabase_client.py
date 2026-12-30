@@ -33,6 +33,9 @@ METRIC_COLUMNS = (
     "entry_type",
     "strategy_version",
     "exchange",
+    # G2 shadow (2026-12-30): JSONB dict {old_direction, causal_direction,
+    # old_score, causal_score, diff, engine} — logged only, never used in scoring
+    "smc_shadow",
 )
 
 # One-time warning flag so a missing migration does not spam the logs
@@ -78,6 +81,16 @@ class _PostgrestQueryBuilder:
 
     def ilike(self, column: str, pattern: str):
         self._params[column] = f"ilike.{pattern}"
+        return self
+
+    def in_(self, column: str, values):
+        """PostgREST or-filter: column=in.(a,b,c) — used by agents_v2 history"""
+        vals = ",".join(str(v) for v in values)
+        self._params[f"{column}"] = f"in.({vals})"
+        return self
+
+    def gte(self, column: str, value):
+        self._params[column] = f"gte.{value}"
         return self
 
     def order(self, column: str, desc: bool = False):
@@ -626,7 +639,8 @@ class SupabaseDB:
             print(f"[Supabase] start_scan failed: {e}", file=sys.stderr)
             return None
 
-    def finish_scan(self, run_id: str, stats: Dict[str, Any], error: str = None) -> bool:
+    def finish_scan(self, run_id: str, stats: Dict[str, Any], error: str = None,
+                    notes: str = None) -> bool:
         if not self.enabled:
             return False
         try:
@@ -638,10 +652,72 @@ class SupabaseDB:
                 "status": "ERROR" if error else "OK",
                 "error": error,
             }
+            if notes:
+                update["notes"] = str(notes)[:900]
             self._client.table("scan_log").update(update).eq("run_id", run_id).execute()
             return True
         except Exception as e:
+            # ستون notes قبل از اعمال مهاجرت 0013 وجود ندارد — بدون notes دوباره تلاش کن
+            if notes and ("PGRST204" in str(e) or "Could not find" in str(e) or "42703" in str(e)):
+                try:
+                    update.pop("notes", None)
+                    self._client.table("scan_log").update(update).eq("run_id", run_id).execute()
+                    return True
+                except Exception as e2:
+                    print(f"[Supabase] finish_scan retry failed: {e2}", file=sys.stderr)
             print(f"[Supabase] finish_scan failed: {e}", file=sys.stderr)
+            return False
+
+    # ============== AGENT RUNS (P3 — agents_v2) ==============
+
+    def insert_agent_run(self, row: Dict[str, Any]) -> Optional[int]:
+        """ثبت یک اجرای پایپلاین ایجنت‌ها در جدول agent_runs (مهاجرت 0012).
+        اگر جدول هنوز اعمال نشده باشد، fail-open است (فقط هشدار)."""
+        if not self.enabled:
+            return None
+        try:
+            result = self._client.table("agent_runs").insert(row).execute()
+            if result.data:
+                return result.data[0].get("id")
+        except Exception as e:
+            if "42P01" in str(e) or "does not exist" in str(e) or "relation" in str(e).lower():
+                print("[Supabase] agent_runs table missing (migration 0012 not applied)",
+                      file=sys.stderr)
+            else:
+                print(f"[Supabase] insert_agent_run failed: {e}", file=sys.stderr)
+        return None
+
+    def get_pending_agent_runs(self, older_than_days: int = 3, limit: int = 100) -> List[Dict]:
+        """اجراهای PENDING قدیمی‌تر از آستانه برای تسویه alpha"""
+        if not self.enabled:
+            return []
+        try:
+            from datetime import timedelta
+            cutoff = (datetime.now(timezone.utc)
+                      - timedelta(days=older_than_days)).isoformat()
+            result = (
+                self._client.table("agent_runs")
+                .select("*")
+                .eq("status", "PENDING")
+                .lt("created_at", cutoff)
+                .order("created_at", desc=False)
+                .limit(limit)
+                .execute()
+            )
+            return result.data or []
+        except Exception as e:
+            print(f"[Supabase] get_pending_agent_runs failed: {e}", file=sys.stderr)
+            return []
+
+    def settle_agent_run(self, run_id: int, fields: Dict[str, Any]) -> bool:
+        """تسویه یک agent_run: status=SETTLED + outcome fields + memory_note"""
+        if not self.enabled:
+            return False
+        try:
+            self._client.table("agent_runs").update(fields).eq("id", run_id).execute()
+            return True
+        except Exception as e:
+            print(f"[Supabase] settle_agent_run failed: {e}", file=sys.stderr)
             return False
 
     # ============== HELPERS ==============
