@@ -409,14 +409,17 @@ class UnifiedScanner:
                 elif isinstance(oi_data, dict) and isinstance(oi_data.get('funding_rate'), (int, float)):
                     metrics['funding_rate'] = float(oi_data['funding_rate'])
 
-                # نقدینگی order book: عمق USD سطوح top-5 هر طرف
+                # نقدینگی order book: عمق ±۰.۵٪ قیمت میانی (تعریف یکسان با
+                # فیلتر نقدینگی Pre-Filter — قابل‌اجرا و استاندارد)
                 if order_book and order_book.get('bids') is not None and order_book.get('asks') is not None:
-                    liq_usd = 0.0
-                    for side_df in (order_book['bids'].head(5), order_book['asks'].head(5)):
-                        for _, ob_row in side_df.iterrows():
-                            liq_usd += float(ob_row['price']) * float(ob_row['amount'])
-                    if liq_usd > 0:
-                        metrics['liquidity_usd'] = round(liq_usd, 2)
+                    bids_df, asks_df = order_book['bids'], order_book['asks']
+                    if len(bids_df) and len(asks_df):
+                        _mid = (float(bids_df['price'].iloc[0]) + float(asks_df['price'].iloc[0])) / 2
+                        _b_in = bids_df[bids_df['price'] >= _mid * 0.995]
+                        _a_in = asks_df[asks_df['price'] <= _mid * 1.005]
+                        liq_usd = (float(_b_in['amount'].sum()) + float(_a_in['amount'].sum())) * _mid
+                        if liq_usd > 0:
+                            metrics['liquidity_usd'] = round(liq_usd, 2)
 
                 # رژیم بازار از Pre-Filter (برچسب واقعی BTC regime)
                 pre_filter_info = coin.get('_pre_filter') if isinstance(coin, dict) else None

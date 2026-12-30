@@ -103,21 +103,21 @@ class PreFilter:
 
                 # 6. فیلتر Order Book depth (نقدینگی) - سبک
                 # فقط برای کوین‌هایی که عبور کرده‌اند، چک نقدینگی
-                # توجه: fetch_order_book دیکشنری با DataFrame برمی‌گرداند
-                # (ستون‌های price/amount) — کد قبلی انتظار list خام داشت و
-                # همیشه exception می‌خورد و بی‌صدا رد می‌شد؛ یعنی این فیلتر
-                # هرگز واقعا اجرا نمی‌شد.
+                # تعریف عمق: حجم خرید+فروش در پنجره ±۰.۵٪ قیمت میانی
+                # (استاندارد قابل‌اجرا). عمق top-5 خام اسپات OKX برای حتی
+                # BTC فقط ~$65K است و آستانه $100K روی آن همه‌چیز را رد
+                # می‌کرد (ران 10:00 — 97 کوین، 0 سیگنال).
                 ob_liquidity = 500_000  # پیش‌فرض قبول
                 try:
-                    order_book = fetcher.fetch_order_book(symbol, limit=10)
+                    order_book = fetcher.fetch_order_book(symbol, limit=50)
                     if order_book:
                         bids = order_book.get('bids')
                         asks = order_book.get('asks')
                         if bids is not None and asks is not None and len(bids) and len(asks):
-                            bid_vol = float(bids['amount'].head(5).sum())
-                            ask_vol = float(asks['amount'].head(5).sum())
                             mid_price = (float(bids['price'].iloc[0]) + float(asks['price'].iloc[0])) / 2
-                            ob_liquidity = (bid_vol + ask_vol) * mid_price
+                            b_in = bids[bids['price'] >= mid_price * 0.995]
+                            a_in = asks[asks['price'] <= mid_price * 1.005]
+                            ob_liquidity = (float(b_in['amount'].sum()) + float(a_in['amount'].sum())) * mid_price
                 except Exception:
                     pass  # اگر Order Book در دسترس نبود، قبول کن
 
