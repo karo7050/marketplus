@@ -1,0 +1,703 @@
+     1→"""
+     2→Supabase client for the crypto scanner.
+     3→Dual-mode: writes to Supabase when env vars are present,
+     4→falls back to SQLite when not (local dev).
+     5→
+     6→Usage in scanner:
+     7→    from supabase_client import SupabaseDB
+     8→    db = SupabaseDB()  # auto-detects mode
+     9→    db.insert_signal({...})
+    10→    db.insert_news({...})
+    11→"""
+    12→
+    13→import json
+    14→import os
+    15→import sys
+    16→from datetime import datetime, timezone
+    17→from typing import Any, Dict, List, Optional
+    18→
+    19→# Extended metric columns persisted alongside signals (Stage 2).
+    20→# If the Supabase migration adding these columns has not been applied yet,
+    21→# insert_signal falls back to inserting without them (Postgres 42703,
+    22→# surfaced by PostgREST as PGRST204 "Could not find the '<col>' column").
+    23→METRIC_COLUMNS = (
+    24→    "adx",
+    25→    "atr",
+    26→    "atr_pct",
+    27→    "rvol",
+    28→    "oi_change_pct",
+    29→    "funding_rate",
+    30→    "liquidity_usd",
+    31→    "breakout_flag",
+    32→    "market_regime",
+    33→    "entry_type",
+    34→    "strategy_version",
+    35→    "exchange",
+    36→)
+    37→
+    38→# One-time warning flag so a missing migration does not spam the logs
+    39→_metrics_fallback_warned = False
+    40→
+    41→
+    42→class _PostgrestResponse:
+    43→    """Minimal stand-in for supabase-py's response object (only `.data`)."""
+    44→
+    45→    def __init__(self, data):
+    46→        self.data = data
+    47→
+    48→
+    49→class _PostgrestQueryBuilder:
+    50→    """Minimal fluent query builder used ONLY when the `supabase` python
+    51→    package is not installed (e.g. local dev sandbox). It mirrors the small
+    52→    subset of the supabase-py API used by SupabaseDB via raw PostgREST.
+    53→    Production environments with supabase-py installed never use this."""
+    54→
+    55→    def __init__(self, request_fn, table: str):
+    56→        self._request = request_fn
+    57→        self._table = table
+    58→        self._method = "GET"
+    59→        self._params: Dict[str, str] = {}
+    60→        self._body = None
+    61→        self._prefer = "return=representation"
+    62→
+    63→    def select(self, columns: str = "*"):
+    64→        self._params["select"] = columns
+    65→        return self
+    66→
+    67→    def eq(self, column: str, value):
+    68→        self._params[column] = f"eq.{value}"
+    69→        return self
+    70→
+    71→    def lt(self, column: str, value):
+    72→        self._params[column] = f"lt.{value}"
+    73→        return self
+    74→
+    75→    def gt(self, column: str, value):
+    76→        self._params[column] = f"gt.{value}"
+    77→        return self
+    78→
+    79→    def ilike(self, column: str, pattern: str):
+    80→        self._params[column] = f"ilike.{pattern}"
+    81→        return self
+    82→
+    83→    def order(self, column: str, desc: bool = False):
+    84→        self._params["order"] = f"{column}.{'desc' if desc else 'asc'}"
+    85→        return self
+    86→
+    87→    def limit(self, n: int):
+    88→        self._params["limit"] = str(int(n))
+    89→        return self
+    90→
+    91→    def insert(self, row):
+    92→        self._method = "POST"
+    93→        self._body = row
+    94→        return self
+    95→
+    96→    def upsert(self, row, on_conflict: str = None):
+    97→        self._method = "POST"
+    98→        self._body = row
+    99→        self._prefer = "resolution=merge-duplicates,return=representation"
+   100→        if on_conflict:
+   101→            self._params["on_conflict"] = on_conflict
+   102→        return self
+   103→
+   104→    def update(self, row):
+   105→        self._method = "PATCH"
+   106→        self._body = row
+   107→        return self
+   108→
+   109→    def delete(self):
+   110→        self._method = "DELETE"
+   111→        return self
+   112→
+   113→    def execute(self) -> _PostgrestResponse:
+   114→        data = self._request(self._method, self._table, self._params, self._body, self._prefer)
+   115→        return _PostgrestResponse(data)
+   116→
+   117→
+   118→class _PostgrestRestClient:
+   119→    """Raw-REST client with the same `.table(...)` surface as supabase-py."""
+   120→
+   121→    def __init__(self, url: str, key: str, timeout: int = 20):
+   122→        self._base = url.rstrip("/")
+   123→        self._key = key
+   124→        self._timeout = timeout
+   125→
+   126→    def table(self, name: str) -> _PostgrestQueryBuilder:
+   127→        return _PostgrestQueryBuilder(self._request, name)
+   128→
+   129→    def _request(self, method: str, table: str, params: Dict[str, str], body, prefer: str):
+   130→        import requests as _requests
+   131→
+   132→        url = f"{self._base}/rest/v1/{table}"
+   133→        headers = {
+   134→            "apikey": self._key,
+   135→            "Authorization": f"Bearer {self._key}",
+   136→            "Content-Type": "application/json",
+   137→            "Prefer": prefer,
+   138→        }
+   139→        resp = _requests.request(
+   140→            method,
+   141→            url,
+   142→            params=params or None,
+   143→            json=body,
+   144→            headers=headers,
+   145→            timeout=self._timeout,
+   146→        )
+   147→        if resp.status_code >= 400:
+   148→            # Include the PostgREST error body so callers can detect codes
+   149→            # such as 42703 (column does not exist).
+   150→            raise Exception(f"PostgREST {resp.status_code}: {resp.text[:500]}")
+   151→        if not resp.content:
+   152→            return []
+   153→        try:
+   154→            return resp.json()
+   155→        except Exception:
+   156→            return []
+   157→
+   158→# Load .env file if python-dotenv is available
+   159→try:
+   160→    from dotenv import load_dotenv
+   161→    # Try multiple .env locations
+   162→    for p in [
+   163→        os.path.join(os.path.dirname(__file__), ".env"),
+   164→        os.path.join(os.path.dirname(__file__), "..", ".env"),
+   165→        os.path.join(os.getcwd(), ".env"),
+   166→    ]:
+   167→        if os.path.exists(p):
+   168→            load_dotenv(p)
+   169→            break
+   170→except ImportError:
+   171→    pass
+   172→
+   173→
+   174→def _env(key: str, default: str = "") -> str:
+   175→    return os.environ.get(key, default).strip()
+   176→
+   177→
+   178→def _parse_reasons(v):
+   179→    """Convert list/string to JSON string for storage."""
+   180→    if v is None:
+   181→        return None
+   182→    if isinstance(v, list):
+   183→        return json.dumps(v, ensure_ascii=False)
+   184→    if isinstance(v, str):
+   185→        return json.dumps([v], ensure_ascii=False)
+   186→    return str(v)
+   187→
+   188→
+   189→class SupabaseDB:
+   190→    """Supabase-backed database. Falls back to SQLite if not configured."""
+   191→
+   192→    def __init__(self):
+   193→        self.url = _env("SUPABASE_URL")
+   194→        self.service_key = _env("SUPABASE_SERVICE_KEY")
+   195→        self.anon_key = _env("SUPABASE_ANON_KEY")
+   196→        self.enabled = bool(self.url and (self.service_key or self.anon_key))
+   197→        self._client = None
+   198→        if self.enabled:
+   199→            key = self.service_key or self.anon_key
+   200→            try:
+   201→                from supabase import create_client
+   202→                self._client = create_client(self.url, key)
+   203→                print("[Supabase] Connected successfully", file=sys.stderr)
+   204→            except ImportError:
+   205→                # supabase-py not installed (local dev / sandbox): use raw REST.
+   206→                try:
+   207→                    self._client = _PostgrestRestClient(self.url, key)
+   208→                    print("[Supabase] Using raw REST fallback (supabase package missing)", file=sys.stderr)
+   209→                except Exception as e:
+   210→                    print(f"[Supabase] REST fallback failed: {e}", file=sys.stderr)
+   211→                    self.enabled = False
+   212→            except Exception as e:
+   213→                print(f"[Supabase] Connection failed: {e}", file=sys.stderr)
+   214→                self.enabled = False
+   215→
+   216→    # ============== SIGNALS ==============
+   217→
+   218→    def insert_signal(self, signal: Dict[str, Any], metrics: Optional[Dict[str, Any]] = None) -> Optional[int]:
+   219→        """Insert a signal. `metrics` carries extended columns (adx/atr/rvol/...);
+   220→        keys whose value is None are skipped. If Supabase replies that a metric
+   221→        column is missing (Postgres 42703, surfaced by PostgREST as PGRST204
+   222→        "Could not find the '<col>' column" -> migration not applied yet) we
+   223→        warn ONCE and retry without the metric columns so a scan never
+   224→        crashes on this."""
+   225→        if not self.enabled:
+   226→            return None
+   227→        row = {
+   228→            "symbol": signal.get("symbol"),
+   229→            "direction": signal.get("direction", "NEUTRAL"),
+   230→            "entry_price": signal.get("entry_price"),
+   231→            "stop_loss": signal.get("stop_loss"),
+   232→            "target_1": signal.get("target_1"),
+   233→            "target_2": signal.get("target_2"),
+   234→            "target_3": signal.get("target_3"),
+   235→            "risk_reward": signal.get("risk_reward"),
+   236→            "confidence": signal.get("confidence", 0),
+   237→            "signal_strength": signal.get("signal_strength"),
+   238→            "long_score": signal.get("long_score", 0),
+   239→            "short_score": signal.get("short_score", 0),
+   240→            "rsi_1h": signal.get("rsi_1h"),
+   241→            "rsi_4h": signal.get("rsi_4h"),
+   242→            "reasons_pro": _parse_reasons(signal.get("reasons_pro")),
+   243→            "reasons_con": _parse_reasons(signal.get("reasons_con")),
+   244→            "brain_reasoning": signal.get("brain_reasoning"),
+   245→            "status": signal.get("status", "ACTIVE"),
+   246→        }
+   247→        metrics = metrics or {}
+   248→        metric_fields = {k: metrics[k] for k in METRIC_COLUMNS if metrics.get(k) is not None}
+   249→        if metric_fields:
+   250→            row.update(metric_fields)
+   251→        try:
+   252→            result = self._client.table("signals").insert(row).execute()
+   253→            if result.data:
+   254→                return result.data[0].get("id")
+   255→        except Exception as e:
+   256→            err_txt = str(e)
+   257→            missing_column = (
+   258→                "42703" in err_txt
+   259→                or "PGRST204" in err_txt
+   260→                or "does not exist" in err_txt
+   261→                or "Could not find the" in err_txt
+   262→            )
+   263→            if metric_fields and missing_column:
+   264→                global _metrics_fallback_warned
+   265→                if not _metrics_fallback_warned:
+   266→                    print(
+   267→                        "[Supabase] metrics columns missing (migration not applied) "
+   268→                        "- inserting signals WITHOUT metrics",
+   269→                        file=sys.stderr,
+   270→                    )
+   271→                    _metrics_fallback_warned = True
+   272→                base_row = {k: v for k, v in row.items() if k not in metric_fields}
+   273→                try:
+   274→                    result = self._client.table("signals").insert(base_row).execute()
+   275→                    if result.data:
+   276→                        return result.data[0].get("id")
+   277→                except Exception as e2:
+   278→                    print(f"[Supabase] insert_signal (no metrics) failed: {e2}", file=sys.stderr)
+   279→            else:
+   280→                print(f"[Supabase] insert_signal failed: {e}", file=sys.stderr)
+   281→        return None
+   282→
+   283→    def update_signal(self, symbol: str, created_at: str, fields: Dict[str, Any]) -> bool:
+   284→        """UPDATE signals SET fields WHERE symbol=... AND created_at=...
+   285→        Returns True when at least one row was updated; logs errors."""
+   286→        if not self.enabled:
+   287→            return False
+   288→        if not symbol or not created_at or not fields:
+   289→            return False
+   290→        try:
+   291→            result = (
+   292→                self._client.table("signals")
+   293→                .update(fields)
+   294→                .eq("symbol", symbol)
+   295→                .eq("created_at", created_at)
+   296→                .execute()
+   297→            )
+   298→            rows = getattr(result, "data", None) or []
+   299→            if not rows:
+   300→                print(
+   301→                    f"[Supabase] update_signal matched 0 rows: {symbol} @ {created_at}",
+   302→                    file=sys.stderr,
+   303→                )
+   304→                return False
+   305→            return True
+   306→        except Exception as e:
+   307→            print(f"[Supabase] update_signal failed: {e}", file=sys.stderr)
+   308→            return False
+   309→
+   310→    def get_recent_news_keys(self, limit: int = 300) -> List[tuple]:
+   311→        """(title, source) pairs of the most recent news rows — used for
+   312→        cross-run dedup before inserting new items."""
+   313→        if not self.enabled:
+   314→            return []
+   315→        try:
+   316→            result = (
+   317→                self._client.table("news")
+   318→                .select("title,source")
+   319→                .order("created_at", desc=True)
+   320→                .limit(limit)
+   321→                .execute()
+   322→            )
+   323→            return [
+   324→                (str(r.get("title") or ""), str(r.get("source") or ""))
+   325→                for r in (result.data or [])
+   326→            ]
+   327→        except Exception as e:
+   328→            print(f"[Supabase] get_recent_news_keys failed: {e}", file=sys.stderr)
+   329→            return []
+   330→
+   331→    def get_recent_signals(self, limit: int = 20) -> List[Dict]:
+   332→        if not self.enabled:
+   333→            return []
+   334→        try:
+   335→            result = (
+   336→                self._client.table("signals")
+   337→                .select("*")
+   338→                .order("created_at", desc=True)
+   339→                .limit(limit)
+   340→                .execute()
+   341→            )
+   342→            return [self._format_signal(r) for r in result.data]
+   343→        except Exception as e:
+   344→            print(f"[Supabase] get_recent_signals failed: {e}", file=sys.stderr)
+   345→            return []
+   346→
+   347→    def get_active_signals(self) -> List[Dict]:
+   348→        if not self.enabled:
+   349→            return []
+   350→        try:
+   351→            result = (
+   352→                self._client.table("signals")
+   353→                .select("*")
+   354→                .eq("status", "ACTIVE")
+   355→                .order("created_at", desc=True)
+   356→                .execute()
+   357→            )
+   358→            return [self._format_signal(r) for r in result.data]
+   359→        except Exception as e:
+   360→            print(f"[Supabase] get_active_signals failed: {e}", file=sys.stderr)
+   361→            return []
+   362→
+   363→    def get_signal_by_symbol(self, symbol: str) -> Optional[Dict]:
+   364→        if not self.enabled:
+   365→            return None
+   366→        try:
+   367→            result = (
+   368→                self._client.table("signals")
+   369→                .select("*")
+   370→                .eq("symbol", symbol.upper())
+   371→                .order("created_at", desc=True)
+   372→                .limit(1)
+   373→                .execute()
+   374→            )
+   375→            if result.data:
+   376→                return self._format_signal(result.data[0])
+   377→        except Exception as e:
+   378→            print(f"[Supabase] get_signal_by_symbol failed: {e}", file=sys.stderr)
+   379→        return None
+   380→
+   381→    def _format_signal(self, row: Dict) -> Dict:
+   382→        """Format a Supabase signal row to match dashboard expectations."""
+   383→        return {
+   384→            "id": row.get("id"),
+   385→            "symbol": row.get("symbol"),
+   386→            "direction": row.get("direction"),
+   387→            "entry_price": row.get("entry_price"),
+   388→            "stop_loss": row.get("stop_loss"),
+   389→            "target_1": row.get("target_1"),
+   390→            "target_2": row.get("target_2"),
+   391→            "target_3": row.get("target_3"),
+   392→            "risk_reward": row.get("risk_reward"),
+   393→            "confidence": row.get("confidence"),
+   394→            "signal_strength": row.get("signal_strength"),
+   395→            "long_score": row.get("long_score"),
+   396→            "short_score": row.get("short_score"),
+   397→            "rsi_1h": row.get("rsi_1h"),
+   398→            "rsi_4h": row.get("rsi_4h"),
+   399→            "reasons_pro": self._parse_json(row.get("reasons_pro")),
+   400→            "reasons_con": self._parse_json(row.get("reasons_con")),
+   401→            "brain_reasoning": row.get("brain_reasoning"),
+   402→            "status": row.get("status", "ACTIVE"),
+   403→            "result": row.get("result"),
+   404→            "return_pct": row.get("return_pct"),
+   405→            "created_at": self._iso(row.get("created_at")),
+   406→            "settled_at": self._iso(row.get("settled_at")),
+   407→        }
+   408→
+   409→    # ============== NEWS ==============
+   410→
+   411→    def insert_news(self, news: Dict[str, Any]) -> Optional[int]:
+   412→        if not self.enabled:
+   413→            return None
+   414→        try:
+   415→            row = {
+   416→                "title": news.get("title"),
+   417→                "title_fa": news.get("title_fa"),
+   418→                "source": news.get("source"),
+   419→                "link": news.get("link"),
+   420→                "direction": news.get("direction"),
+   421→                "impact": news.get("impact"),
+   422→                "sentiment": news.get("sentiment"),
+   423→                "keywords": _parse_reasons(news.get("keywords")),
+   424→                "published_at": news.get("published_at"),
+   425→            }
+   426→            result = self._client.table("news").insert(row).execute()
+   427→            if result.data:
+   428→                return result.data[0].get("id")
+   429→        except Exception as e:
+   430→            print(f"[Supabase] insert_news failed: {e}", file=sys.stderr)
+   431→        return None
+   432→
+   433→    def get_recent_news(self, limit: int = 20) -> List[Dict]:
+   434→        if not self.enabled:
+   435→            return []
+   436→        try:
+   437→            result = (
+   438→                self._client.table("news")
+   439→                .select("*")
+   440→                .order("created_at", desc=True)
+   441→                .limit(limit)
+   442→                .execute()
+   443→            )
+   444→            return [self._format_news(r) for r in result.data]
+   445→        except Exception as e:
+   446→            print(f"[Supabase] get_recent_news failed: {e}", file=sys.stderr)
+   447→            return []
+   448→
+   449→    def _format_news(self, row: Dict) -> Dict:
+   450→        return {
+   451→            "id": row.get("id"),
+   452→            "title": row.get("title", ""),
+   453→            "title_fa": row.get("title_fa"),
+   454→            "source": row.get("source"),
+   455→            "link": row.get("link"),
+   456→            "direction": row.get("direction"),
+   457→            "impact": row.get("impact"),
+   458→            "sentiment": row.get("sentiment"),
+   459→            "keywords": self._parse_json(row.get("keywords")),
+   460→            "published_at": self._iso(row.get("published_at")),
+   461→            "created_at": self._iso(row.get("created_at")),
+   462→        }
+   463→
+   464→    # ============== DERIVATIVES ==============
+   465→
+   466→    def insert_derivatives(self, deriv: Dict[str, Any]) -> Optional[int]:
+   467→        if not self.enabled:
+   468→            return None
+   469→        try:
+   470→            row = {
+   471→                "symbol": deriv.get("symbol"),
+   472→                "oi_value": deriv.get("oi_value"),
+   473→                "oi_change_pct": deriv.get("oi_change_pct"),
+   474→                "funding_rate": deriv.get("funding_rate"),
+   475→                "predicted_funding": deriv.get("predicted_funding"),
+   476→                "long_ratio": deriv.get("long_ratio"),
+   477→                "short_ratio": deriv.get("short_ratio"),
+   478→                "long_liquidations": deriv.get("long_liquidations"),
+   479→                "short_liquidations": deriv.get("short_liquidations"),
+   480→                "buy_volume": deriv.get("buy_volume"),
+   481→                "sell_volume": deriv.get("sell_volume"),
+   482→                "buy_pct": deriv.get("buy_pct"),
+   483→            }
+   484→            result = self._client.table("derivatives").insert(row).execute()
+   485→            if result.data:
+   486→                return result.data[0].get("id")
+   487→        except Exception as e:
+   488→            print(f"[Supabase] insert_derivatives failed: {e}", file=sys.stderr)
+   489→        return None
+   490→
+   491→    def get_derivatives(self, symbol: str) -> Optional[Dict]:
+   492→        if not self.enabled:
+   493→            return None
+   494→        try:
+   495→            base = symbol.split("/")[0]
+   496→            result = (
+   497→                self._client.table("derivatives")
+   498→                .select("*")
+   499→                .ilike("symbol", f"{base}%")
+   500→                .order("created_at", desc=True)
+   501→                .limit(1)
+   502→                .execute()
+   503→            )
+   504→            if result.data:
+   505→                return result.data[0]
+   506→        except Exception as e:
+   507→            print(f"[Supabase] get_derivatives failed: {e}", file=sys.stderr)
+   508→        return None
+   509→
+   510→    # ============== COINS ==============
+   511→
+   512→    def upsert_coin(self, coin: Dict[str, Any]) -> bool:
+   513→        if not self.enabled:
+   514→            return False
+   515→        try:
+   516→            row = {
+   517→                "symbol": coin.get("symbol"),
+   518→                "name": coin.get("name"),
+   519→                "market_cap": coin.get("market_cap"),
+   520→                "current_price": coin.get("current_price"),
+   521→                "volume_24h": coin.get("volume_24h"),
+   522→                "price_change_24h": coin.get("price_change_24h"),
+   523→                "updated_at": datetime.now(timezone.utc).isoformat(),
+   524→            }
+   525→            self._client.table("coins").upsert(row, on_conflict="symbol").execute()
+   526→            return True
+   527→        except Exception as e:
+   528→            print(f"[Supabase] upsert_coin failed: {e}", file=sys.stderr)
+   529→            return False
+   530→
+   531→    def upsert_universe(self, coins: List[Dict[str, Any]]) -> int:
+   532→        """
+   533→        نوشتن کل universe اسکن‌شده در جدول coins — پایه داشبورد (ارزهای بیشتر + سرچ).
+   534→        بچ‌بچ آپلود می‌کند (200 ردیف/بچ)؛ خطا هرگز اسکن را نمی‌شکند.
+   535→        Coins با کلیدهای CoinGecko می‌آیند: symbol/name/market_cap/current_price/
+   536→        total_volume/price_change_percentage_24h.
+   537→        """
+   538→        if not self.enabled or not coins:
+   539→            return 0
+   540→        now = datetime.now(timezone.utc).isoformat()
+   541→        rows = []
+   542→        for c in coins:
+   543→            sym = (c.get("symbol") or "").upper()
+   544→            if not sym:
+   545→                continue
+   546→            rows.append({
+   547→                "symbol": sym,
+   548→                "name": c.get("name"),
+   549→                "market_cap": c.get("market_cap"),
+   550→                "current_price": c.get("current_price"),
+   551→                "volume_24h": c.get("total_volume") or c.get("volume_24h"),
+   552→                "price_change_24h": (
+   553→                    c.get("price_change_percentage_24h")
+   554→                    if c.get("price_change_percentage_24h") is not None
+   555→                    else c.get("price_change_24h")
+   556→                ),
+   557→                "updated_at": now,
+   558→            })
+   559→        saved = 0
+   560→        for i in range(0, len(rows), 200):
+   561→            batch = rows[i:i + 200]
+   562→            try:
+   563→                self._client.table("coins").upsert(
+   564→                    batch, on_conflict="symbol"
+   565→                ).execute()
+   566→                saved += len(batch)
+   567→            except Exception as e:
+   568→                print(f"[Supabase] upsert_universe batch {i//200} failed: {e}",
+   569→                      file=sys.stderr)
+   570→        return saved
+   571→
+   572→    # ============== PERFORMANCE ==============
+   573→
+   574→    def get_performance(self) -> Dict:
+   575→        if not self.enabled:
+   576→            return {}
+   577→        try:
+   578→            # Compute from signals - fetch all and aggregate in Python
+   579→            result = (
+   580→                self._client.table("signals")
+   581→                .select("result,return_pct,status")
+   582→                .execute()
+   583→            )
+   584→            data = [d for d in result.data if d.get("result") is not None]
+   585→            total = len(data)
+   586→            wins = sum(1 for d in data if d.get("result") == "WIN")
+   587→            losses = sum(1 for d in data if d.get("result") == "LOSS")
+   588→            settled = wins + losses
+   589→            win_rate = wins / settled if settled > 0 else 0
+   590→            win_returns = [d.get("return_pct", 0) for d in data if d.get("result") == "WIN"]
+   591→            loss_returns = [abs(d.get("return_pct", 0)) for d in data if d.get("result") == "LOSS"]
+   592→            avg_win = sum(win_returns) / len(win_returns) if win_returns else 0
+   593→            avg_loss_abs = sum(loss_returns) / len(loss_returns) if loss_returns else 0
+   594→            profit_factor = (
+   595→                (avg_win * wins) / (avg_loss_abs * losses)
+   596→                if avg_loss_abs > 0 and losses > 0
+   597→                else 999 if wins > 0 else 0
+   598→            )
+   599→            return {
+   600→                "total_signals": total,
+   601→                "wins": wins,
+   602→                "losses": losses,
+   603→                "win_rate": win_rate,
+   604→                "avg_win": avg_win,
+   605→                "avg_loss": -avg_loss_abs,
+   606→                "profit_factor": profit_factor,
+   607→                "max_drawdown": 0,
+   608→            }
+   609→        except Exception as e:
+   610→            print(f"[Supabase] get_performance failed: {e}", file=sys.stderr)
+   611→            return {}
+   612→
+   613→    # ============== SCAN LOG ==============
+   614→
+   615→    def start_scan(self, run_id: str) -> Optional[int]:
+   616→        if not self.enabled:
+   617→            return None
+   618→        try:
+   619→            result = (
+   620→                self._client.table("scan_log")
+   621→                .insert({"run_id": run_id, "status": "RUNNING"})
+   622→                .execute()
+   623→            )
+   624→            return result.data[0].get("id") if result.data else None
+   625→        except Exception as e:
+   626→            print(f"[Supabase] start_scan failed: {e}", file=sys.stderr)
+   627→            return None
+   628→
+   629→    def finish_scan(self, run_id: str, stats: Dict[str, Any], error: str = None) -> bool:
+   630→        if not self.enabled:
+   631→            return False
+   632→        try:
+   633→            update = {
+   634→                "finished_at": datetime.now(timezone.utc).isoformat(),
+   635→                "total_coins": stats.get("total", 0),
+   636→                "longs": stats.get("longs", 0),
+   637→                "shorts": stats.get("shorts", 0),
+   638→                "status": "ERROR" if error else "OK",
+   639→                "error": error,
+   640→            }
+   641→            self._client.table("scan_log").update(update).eq("run_id", run_id).execute()
+   642→            return True
+   643→        except Exception as e:
+   644→            print(f"[Supabase] finish_scan failed: {e}", file=sys.stderr)
+   645→            return False
+   646→
+   647→    # ============== HELPERS ==============
+   648→
+   649→    @staticmethod
+   650→    def _parse_json(v):
+   651→        if v is None or v == "":
+   652→            return None
+   653→        if isinstance(v, list):
+   654→            return v
+   655→        if isinstance(v, str):
+   656→            try:
+   657→                parsed = json.loads(v)
+   658→                if isinstance(parsed, list):
+   659→                    return parsed
+   660→                if isinstance(parsed, str):
+   661→                    return [parsed]
+   662→            except Exception:
+   663→                return [s.strip() for s in v.replace("|", "\n").splitlines() if s.strip()]
+   664→        return None
+   665→
+   666→    @staticmethod
+   667→    def _iso(v):
+   668→        if v is None:
+   669→            return None
+   670→        if isinstance(v, str):
+   671→            return v
+   672→        # Supabase returns datetime objects sometimes
+   673→        try:
+   674→            return v.isoformat()
+   675→        except Exception:
+   676→            return str(v)
+   677→
+   678→
+   679→# ============== Singleton ==============
+   680→
+   681→_instance = None
+   682→
+   683→
+   684→def get_supabase_db() -> SupabaseDB:
+   685→    """Get the singleton SupabaseDB instance."""
+   686→    global _instance
+   687→    if _instance is None:
+   688→        _instance = SupabaseDB()
+   689→    return _instance
+   690→
+   691→
+   692→if __name__ == "__main__":
+   693→    # Quick test
+   694→    db = SupabaseDB()
+   695→    if db.enabled:
+   696→        print(f"Connected to {db.url}")
+   697→        sigs = db.get_recent_signals(3)
+   698→        print(f"Recent signals: {len(sigs)}")
+   699→        for s in sigs:
+   700→            print(f"  {s['symbol']} {s['direction']} conf={s.get('confidence')}")
+   701→    else:
+   702→        print("Supabase not configured. Set SUPABASE_URL and SUPABASE_SERVICE_KEY.")
+   703→
