@@ -1,0 +1,702 @@
+    50→    50→}
+    51→    51→
+    52→    52→const EMPTY_FORM: FormState = {
+    53→    53→  symbol: "",
+    54→    54→  direction: "LONG",
+    55→    55→  entry: "",
+    56→    56→  exit: "",
+    57→    57→  stop: "",
+    58→    58→  margin: "",
+    59→    59→  leverage: "",
+    60→    60→  fees: "",
+    61→    61→  funding: "",
+    62→    62→  notes: "",
+    63→    63→};
+    64→    64→
+    65→    65→/** Strict positive decimal parser — rejects "12abc", negatives, "0". */
+    66→    66→function posNum(raw: string): number | null {
+    67→    67→  const t = raw.trim();
+    68→    68→  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+    69→    69→  const n = Number(t);
+    70→    70→  return Number.isFinite(n) && n > 0 ? n : null;
+    71→    71→}
+    72→    72→
+    73→    73→function toForm(e: JournalEntry): FormState {
+    74→    74→  return {
+    75→    75→    symbol: e.symbol,
+    76→    76→    direction: e.direction,
+    77→    77→    entry: String(e.entry_price),
+    78→    78→    exit: e.exit_price != null ? String(e.exit_price) : "",
+    79→    79→    stop: e.stop_loss != null ? String(e.stop_loss) : "",
+    80→    80→    margin: e.size_usd != null ? String(e.size_usd) : "",
+    81→    81→    leverage: e.leverage != null ? String(e.leverage) : "",
+    82→    82→    fees: e.fees_usd != null && e.fees_usd > 0 ? String(e.fees_usd) : "",
+    83→    83→    funding:
+    84→    84→      e.funding_fees_usd != null && e.funding_fees_usd > 0
+    85→    85→        ? String(e.funding_fees_usd)
+    86→    86→        : "",
+    87→    87→    notes: e.notes ?? "",
+    88→    88→  };
+    89→    89→}
+    90→    90→
+    91→    91→const SYNC_LABEL: Record<JournalSyncStatus, string> = {
+    92→    92→  anon: "Local only — sign in to sync",
+    93→    93→  synced: "Synced with Supabase",
+    94→    94→  unapplied: "Local only — sync table not applied (migration 0003)",
+    95→    95→  error: "Sync failed — will retry on next change",
+    96→    96→};
+    97→    97→
+    98→    98→export default function JournalPage() {
+    99→    99→  const { status: authStatus, me } = useAuth();
+   100→   100→  const userId = me?.user.id ?? "anon";
+   101→   101→
+   102→   102→  const [entries, setEntries] = useState<JournalEntry[]>([]);
+   103→   103→  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+   104→   104→  const [loadError, setLoadError] = useState<string | null>(null);
+   105→   105→  const [syncStatus, setSyncStatus] = useState<JournalSyncStatus>("anon");
+   106→   106→  const [syncing, setSyncing] = useState(false);
+   107→   107→  const [markPrices, setMarkPrices] = useState<Record<string, number>>({});
+   108→   108→  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+   109→   109→  const [editingId, setEditingId] = useState<string | null>(null);
+   110→   110→  const [formError, setFormError] = useState<string | null>(null);
+   111→   111→  const [notice, setNotice] = useState<string | null>(null);
+   112→   112→  const [busyId, setBusyId] = useState<string | null>(null);
+   113→   113→  const [closingId, setClosingId] = useState<string | null>(null);
+   114→   114→  const [closePrice, setClosePrice] = useState("");
+   115→   115→  // Filters
+   116→   116→  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+   117→   117→  const [sideFilter, setSideFilter] = useState<SideFilter>("all");
+   118→   118→  const [symbolFilter, setSymbolFilter] = useState("");
+   119→   119→  const [dateFrom, setDateFrom] = useState("");
+   120→   120→  const [dateTo, setDateTo] = useState("");
+   121→   121→  const fileRef = useRef<HTMLInputElement | null>(null);
+   122→   122→
+   123→   123→  // ---- load (local) + sync (when signed in) ----
+   124→   124→  useEffect(() => {
+   125→   125→    if (loadedFor === userId) return;
+   126→   126→    let cancelled = false;
+   127→   127→    const t = setTimeout(async () => {
+   128→   128→      try {
+   129→   129→        const local = getJournal(userId);
+   130→   130→        if (cancelled) return;
+   131→   131→        setEntries(local);
+   132→   132→        setLoadedFor(userId);
+   133→   133→        if (userId !== "anon") {
+   134→   134→          setSyncing(true);
+   135→   135→          const res = await syncJournal(userId, local);
+   136→   136→          if (cancelled) return;
+   137→   137→          setSyncStatus(res.status);
+   138→   138→          setEntries(getJournal(userId)); // pull may have merged remote rows
+   139→   139→        } else {
+   140→   140→          setSyncStatus("anon");
+   141→   141→        }
+   142→   142→      } catch (err) {
+   143→   143→        if (!cancelled) {
+   144→   144→          setLoadError(
+   145→   145→            err instanceof Error ? err.message : "Failed to load the journal",
+   146→   146→          );
+   147→   147→        }
+   148→   148→      } finally {
+   149→   149→        if (!cancelled) setSyncing(false);
+   150→   150→      }
+   151→   151→    }, 0);
+   152→   152→    return () => {
+   153→   153→      cancelled = true;
+   154→   154→      clearTimeout(t);
+   155→   155→    };
+   156→   156→  }, [userId, loadedFor]);
+   157→   157→
+   158→   158→  const refreshAfterMutation = useCallback(
+   159→   159→    async (nextStatus?: JournalSyncStatus) => {
+   160→   160→      setEntries(getJournal(userId));
+   161→   161→      if (userId !== "anon") {
+   162→   162→        setSyncing(true);
+   163→   163→        const res = await syncJournal(userId, getJournal(userId));
+   164→   164→        setSyncing(false);
+   165→   165→        setSyncStatus(nextStatus ?? res.status);
+   166→   166→        setEntries(getJournal(userId));
+   167→   167→      }
+   168→   168→    },
+   169→   169→    [userId],
+   170→   170→  );
+   171→   171→
+   172→   172→  // ---- mark-to-market prices (real, from the coins endpoint) ----
+   173→   173→  useEffect(() => {
+   174→   174→    const t = setTimeout(async () => {
+   175→   175→      try {
+   176→   176→        const d = await api.coins();
+   177→   177→        const map: Record<string, number> = {};
+   178→   178→        for (const c of d.coins) {
+   179→   179→          const base = baseSymbol(c.symbol);
+   180→   180→          if (c.price != null && Number.isFinite(c.price)) map[base] = c.price;
+   181→   181→        }
+   182→   182→        setMarkPrices(map);
+   183→   183→      } catch {
+   184→   184→        /* prices stay empty — unrealized P&L honestly shows "—" */
+   185→   185→      }
+   186→   186→    }, 0);
+   187→   187→    return () => clearTimeout(t);
+   188→   188→  }, []);
+   189→   189→
+   190→   190→  // ---- live form preview (net P&L + R) ----
+   191→   191→  const preview = useMemo(() => {
+   192→   192→    const entry = posNum(form.entry);
+   193→   193→    const exit = posNum(form.exit);
+   194→   194→    if (!entry || !exit) return null;
+   195→   195→    return computePnl({
+   196→   196→      direction: form.direction,
+   197→   197→      entry_price: entry,
+   198→   198→      exit_price: exit,
+   199→   199→      stop_loss: posNum(form.stop),
+   200→   200→      size_usd: posNum(form.margin),
+   201→   201→      leverage: posNum(form.leverage),
+   202→   202→      fees_usd: posNum(form.fees),
+   203→   203→      funding_fees_usd: posNum(form.funding),
+   204→   204→    });
+   205→   205→  }, [form]);
+   206→   206→
+   207→   207→  const submit = async () => {
+   208→   208→    setFormError(null);
+   209→   209→    setNotice(null);
+   210→   210→    const symbol = form.symbol.trim().toUpperCase();
+   211→   211→    if (!/^[A-Z0-9]{1,15}$/.test(symbol)) {
+   212→   212→      setFormError("Enter a valid base symbol (e.g. BTC, ETH, SOL).");
+   213→   213→      return;
+   214→   214→    }
+   215→   215→    const entry = posNum(form.entry);
+   216→   216→    if (entry == null) {
+   217→   217→      setFormError("Entry price must be a positive number.");
+   218→   218→      return;
+   219→   219→    }
+   220→   220→    const exit = form.exit.trim() ? posNum(form.exit) : null;
+   221→   221→    if (form.exit.trim() && exit == null) {
+   222→   222→      setFormError("Exit price must be a positive number (leave empty for an open trade).");
+   223→   223→      return;
+   224→   224→    }
+   225→   225→    const stop = form.stop.trim() ? posNum(form.stop) : null;
+   226→   226→    if (form.stop.trim() && stop == null) {
+   227→   227→      setFormError("Stop loss must be a positive number.");
+   228→   228→      return;
+   229→   229→    }
+   230→   230→    if (stop != null && stop === entry) {
+   231→   231→      setFormError("Stop loss cannot equal the entry price.");
+   232→   232→      return;
+   233→   233→    }
+   234→   234→    const margin = form.margin.trim() ? posNum(form.margin) : null;
+   235→   235→    if (form.margin.trim() && margin == null) {
+   236→   236→      setFormError("Margin must be a positive number (USD).");
+   237→   237→      return;
+   238→   238→    }
+   239→   239→    const leverage = form.leverage.trim() ? posNum(form.leverage) : null;
+   240→   240→    if (form.leverage.trim() && (leverage == null || leverage > 200)) {
+   241→   241→      setFormError("Leverage must be between 1 and 200.");
+   242→   242→      return;
+   243→   243→    }
+   244→   244→    const fees = form.fees.trim() ? posNum(form.fees) : null;
+   245→   245→    const funding = form.funding.trim() ? posNum(form.funding) : null;
+   246→   246→
+   247→   247→    const payload = {
+   248→   248→      symbol,
+   249→   249→      direction: form.direction,
+   250→   250→      entry_price: entry,
+   251→   251→      exit_price: exit,
+   252→   252→      stop_loss: stop,
+   253→   253→      size_usd: margin,
+   254→   254→      leverage,
+   255→   255→      fees_usd: fees,
+   256→   256→      funding_fees_usd: funding,
+   257→   257→      notes: form.notes.trim() || null,
+   258→   258→    };
+   259→   259→
+   260→   260→    try {
+   261→   261→      if (editingId) {
+   262→   262→        const updated = updateJournalEntry(userId, editingId, payload);
+   263→   263→        if (!updated) {
+   264→   264→          setFormError("Trade not found — it may have been deleted.");
+   265→   265→          return;
+   266→   266→        }
+   267→   267→        setNotice(`Trade ${symbol} updated.`);
+   268→   268→      } else {
+   269→   269→        addJournalEntry(userId, payload);
+   270→   270→        setNotice(
+   271→   271→          exit
+   272→   272→            ? `Trade ${symbol} saved and closed (net P&L recorded).`
+   273→   273→            : `Trade ${symbol} saved as an open position.`,
+   274→   274→        );
+   275→   275→      }
+   276→   276→      setForm(EMPTY_FORM);
+   277→   277→      setEditingId(null);
+   278→   278→      await refreshAfterMutation();
+   279→   279→    } catch (err) {
+   280→   280→      setFormError(err instanceof Error ? err.message : "Failed to save the trade.");
+   281→   281→    }
+   282→   282→  };
+   283→   283→
+   284→   284→  const startEdit = (e: JournalEntry) => {
+   285→   285→    setEditingId(e.id);
+   286→   286→    setForm(toForm(e));
+   287→   287→    setFormError(null);
+   288→   288→    setNotice(null);
+   289→   289→    window.scrollTo({ top: 0, behavior: "smooth" });
+   290→   290→  };
+   291→   291→
+   292→   292→  const confirmClose = async () => {
+   293→   293→    if (!closingId) return;
+   294→   294→    const price = posNum(closePrice);
+   295→   295→    if (price == null) {
+   296→   296→      setFormError("Close price must be a positive number.");
+   297→   297→      return;
+   298→   298→    }
+   299→   299→    setBusyId(closingId);
+   300→   300→    setFormError(null);
+   301→   301→    try {
+   302→   302→      const r = closeJournalEntry(userId, closingId, price);
+   303→   303→      setClosingId(null);
+   304→   304→      setClosePrice("");
+   305→   305→      setNotice(
+   306→   306→        r ? `Position closed at ${formatPrice(price)} — P&L recomputed (net).` : "Trade not found.",
+   307→   307→      );
+   308→   308→      await refreshAfterMutation();
+   309→   309→    } catch (err) {
+   310→   310→      setFormError(err instanceof Error ? err.message : "Failed to close the trade.");
+   311→   311→    } finally {
+   312→   312→      setBusyId(null);
+   313→   313→    }
+   314→   314→  };
+   315→   315→
+   316→   316→  const removeTrade = async (e: JournalEntry) => {
+   317→   317→    if (!window.confirm(`Delete the ${e.symbol} ${e.direction} trade? This cannot be undone.`)) {
+   318→   318→      return;
+   319→   319→    }
+   320→   320→    setBusyId(e.id);
+   321→   321→    try {
+   322→   322→      removeJournalEntry(userId, e.id);
+   323→   323→      if (editingId === e.id) {
+   324→   324→        setEditingId(null);
+   325→   325→        setForm(EMPTY_FORM);
+   326→   326→      }
+   327→   327→      setNotice(`Trade ${e.symbol} deleted.`);
+   328→   328→      await refreshAfterMutation();
+   329→   329→    } finally {
+   330→   330→      setBusyId(null);
+   331→   331→    }
+   332→   332→  };
+   333→   333→
+   334→   334→  const syncNow = async () => {
+   335→   335→    if (userId === "anon") return;
+   336→   336→    setSyncing(true);
+   337→   337→    const res = await syncJournal(userId, getJournal(userId));
+   338→   338→    setSyncing(false);
+   339→   339→    setSyncStatus(res.status);
+   340→   340→    setEntries(getJournal(userId));
+   341→   341→  };
+   342→   342→
+   343→   343→  const exportJson = () => {
+   344→   344→    const blob = new Blob([JSON.stringify(entries, null, 2)], {
+   345→   345→      type: "application/json",
+   346→   346→    });
+   347→   347→    const url = URL.createObjectURL(blob);
+   348→   348→    const a = document.createElement("a");
+   349→   349→    a.href = url;
+   350→   350→    a.download = `marketplus-journal-${new Date().toISOString().slice(0, 10)}.json`;
+   351→   351→    a.click();
+   352→   352→    URL.revokeObjectURL(url);
+   353→   353→  };
+   354→   354→
+   355→   355→  const importJson = async (file: File) => {
+   356→   356→    try {
+   357→   357→      const text = await file.text();
+   358→   358→      const data = JSON.parse(text) as unknown;
+   359→   359→      const items = Array.isArray(data) ? data : [data];
+   360→   360→      const report = importJournalEntries(userId, items);
+   361→   361→      setNotice(
+   362→   362→        `Import: ${report.added} added, ${report.skippedDuplicates} duplicates skipped, ${report.skippedInvalid} invalid skipped.`,
+   363→   363→      );
+   364→   364→      await refreshAfterMutation();
+   365→   365→    } catch {
+   366→   366→      setFormError("Could not read that file — is it a journal JSON export?");
+   367→   367→    }
+   368→   368→  };
+   369→   369→
+   370→   370→  // ---- derived lists & stats ----
+   371→   371→  const filtered = useMemo(() => {
+   372→   372→    let list = entries;
+   373→   373→    if (statusFilter !== "all") {
+   374→   374→      list = list.filter((e) =>
+   375→   375→        statusFilter === "open"
+   376→   376→          ? e.exit_price == null
+   377→   377→          : e.exit_price != null,
+   378→   378→      );
+   379→   379→    }
+   380→   380→    if (sideFilter !== "all") list = list.filter((e) => e.direction === sideFilter);
+   381→   381→    const q = symbolFilter.trim().toUpperCase();
+   382→   382→    if (q) list = list.filter((e) => e.symbol.includes(q));
+   383→   383→    if (dateFrom) list = list.filter((e) => e.created_at >= dateFrom);
+   384→   384→    if (dateTo) list = list.filter((e) => e.created_at <= `${dateTo}T23:59:59.999Z`);
+   385→   385→    return list;
+   386→   386→  }, [entries, statusFilter, sideFilter, symbolFilter, dateFrom, dateTo]);
+   387→   387→
+   388→   388→  const stats = useMemo(() => {
+   389→   389→    const closed = entries.filter((e) => e.exit_price != null && e.pnl_usd != null);
+   390→   390→    const open = entries.filter((e) => e.exit_price == null);
+   391→   391→    const wins = closed.filter((e) => (e.pnl_usd ?? 0) > 0);
+   392→   392→    const losses = closed.filter((e) => (e.pnl_usd ?? 0) < 0);
+   393→   393→    const breakeven = closed.filter((e) => (e.pnl_usd ?? 0) === 0);
+   394→   394→    const net = closed.reduce((s, e) => s + (e.pnl_usd ?? 0), 0);
+   395→   395→    const grossWin = wins.reduce((s, e) => s + (e.pnl_usd ?? 0), 0);
+   396→   396→    const grossLoss = Math.abs(losses.reduce((s, e) => s + (e.pnl_usd ?? 0), 0));
+   397→   397→    const decided = wins.length + losses.length;
+   398→   398→    const rTrades = closed.filter((e) => e.r_multiple != null);
+   399→   399→    const avgR =
+   400→   400→      rTrades.length > 0
+   401→   401→        ? rTrades.reduce((s, e) => s + (e.r_multiple ?? 0), 0) / rTrades.length
+   402→   402→        : null;
+   403→   403→    return {
+   404→   404→      closedCount: closed.length,
+   405→   405→      openCount: open.length,
+   406→   406→      wins: wins.length,
+   407→   407→      losses: losses.length,
+   408→   408→      breakeven: breakeven.length,
+   409→   409→      winRate: decided > 0 ? (wins.length / decided) * 100 : null,
+   410→   410→      net,
+   411→   411→      profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
+   412→   412→      avgR,
+   413→   413→      expectancy: closed.length > 0 ? net / closed.length : null,
+   414→   414→    };
+   415→   415→  }, [entries]);
+   416→   416→
+   417→   417→  if (authStatus === "loading") {
+   418→   418→    return (
+   419→   419→      <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+   420→   420→        <Skeleton className="h-72 w-full rounded-xl" />
+   421→   421→      </div>
+   422→   422→    );
+   423→   423→  }
+   424→   424→
+   425→   425→  return (
+   426→   426→    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6 sm:py-8">
+   427→   427→      {/* Heading */}
+   428→   428→      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+   429→   429→        <div>
+   430→   430→          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight sm:text-2xl">
+   431→   431→            <BookOpen className="size-5 text-primary" aria-hidden="true" />
+   432→   432→            Trading Journal
+   433→   433→          </h1>
+   434→   434→          <p className="mt-1 text-sm text-muted-foreground">
+   435→   435→            Net P&L (fees + funding deducted), R-multiples and per-account
+   436→   436→            storage. Open positions are marked to the live market price.
+   437→   437→          </p>
+   438→   438→        </div>
+   439→   439→        <div className="flex flex-wrap items-center gap-2">
+   440→   440→          <Badge
+   441→   441→            variant="outline"
+   442→   442→            className={cn(
+   443→   443→              "gap-1.5",
+   444→   444→              syncStatus === "synced" && "border-long/40 text-long",
+   445→   445→              syncStatus === "error" && "border-short/40 text-short",
+   446→   446→            )}
+   447→   447→            title={
+   448→   448→              syncStatus === "unapplied"
+   449→   449→                ? "Apply migration 0003 (trading_journal) in Supabase to enable sync."
+   450→   450→                : undefined
+   451→   451→            }
+   452→   452→          >
+   453→   453→            {syncStatus === "synced" ? (
+   454→   454→              <RefreshCcw className="size-3" aria-hidden="true" />
+   455→   455→            ) : syncStatus === "anon" ? (
+   456→   456→              <EyeOff className="size-3" aria-hidden="true" />
+   457→   457→            ) : (
+   458→   458→              <LockKeyhole className="size-3" aria-hidden="true" />
+   459→   459→            )}
+   460→   460→            {SYNC_LABEL[syncStatus]}
+   461→   461→          </Badge>
+   462→   462→          {userId !== "anon" && (
+   463→   463→            <Button
+   464→   464→              variant="outline"
+   465→   465→              size="sm"
+   466→   466→              onClick={() => void syncNow()}
+   467→   467→              disabled={syncing}
+   468→   468→            >
+   469→   469→              <RefreshCcw
+   470→   470→                className={cn("size-3.5", syncing && "animate-spin")}
+   471→   471→                aria-hidden="true"
+   472→   472→              />
+   473→   473→              Sync now
+   474→   474→            </Button>
+   475→   475→          )}
+   476→   476→          <Button variant="outline" size="sm" onClick={exportJson} disabled={entries.length === 0}>
+   477→   477→            <Download className="size-3.5" aria-hidden="true" />
+   478→   478→            Export
+   479→   479→          </Button>
+   480→   480→          <Button
+   481→   481→            variant="outline"
+   482→   482→            size="sm"
+   483→   483→            onClick={() => fileRef.current?.click()}
+   484→   484→          >
+   485→   485→            Import
+   486→   486→          </Button>
+   487→   487→          <input
+   488→   488→            ref={fileRef}
+   489→   489→            type="file"
+   490→   490→            accept="application/json,.json"
+   491→   491→            className="hidden"
+   492→   492→            onChange={(e) => {
+   493→   493→              const f = e.target.files?.[0];
+   494→   494→              if (f) void importJson(f);
+   495→   495→              e.target.value = "";
+   496→   496→            }}
+   497→   497→          />
+   498→   498→        </div>
+   499→   499→      </div>
+   500→   500→
+   501→   501→      {(notice || formError || loadError) && (
+   502→   502→        <p
+   503→   503→          role={formError || loadError ? "alert" : "status"}
+   504→   504→          className={cn(
+   505→   505→            "rounded-md border px-3 py-2 text-sm",
+   506→   506→            formError || loadError
+   507→   507→              ? "border-short/30 bg-short/10 text-short"
+   508→   508→              : "border-long/30 bg-long/10 text-long",
+   509→   509→          )}
+   510→   510→        >
+   511→   511→          {formError || loadError || notice}
+   512→   512→        </p>
+   513→   513→      )}
+   514→   514→
+   515→   515→      {/* Stats */}
+   516→   516→      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+   517→   517→        <StatCard label="Open positions" value={String(stats.openCount)} />
+   518→   518→        <StatCard
+   519→   519→          label="Closed trades"
+   520→   520→          value={String(stats.closedCount)}
+   521→   521→          hint={
+   522→   522→            stats.breakeven > 0 ? `${stats.breakeven} breakeven excluded from win rate` : undefined
+   523→   523→          }
+   524→   524→        />
+   525→   525→        <StatCard
+   526→   526→          label="Win rate"
+   527→   527→          value={stats.winRate != null ? `${stats.winRate.toFixed(1)}%` : "—"}
+   528→   528→          hint={`${stats.wins}W / ${stats.losses}L`}
+   529→   529→        />
+   530→   530→        <StatCard
+   531→   531→          label="Net P&L"
+   532→   532→          value={`$${formatPrice(stats.net)}`}
+   533→   533→          valueClass={stats.net > 0 ? "text-long" : stats.net < 0 ? "text-short" : undefined}
+   534→   534→        />
+   535→   535→        <StatCard
+   536→   536→          label="Profit factor"
+   537→   537→          value={
+   538→   538→            stats.profitFactor != null
+   539→   539→              ? stats.profitFactor === Infinity
+   540→   540→                ? "∞"
+   541→   541→                : stats.profitFactor.toFixed(2)
+   542→   542→              : "—"
+   543→   543→          }
+   544→   544→        />
+   545→   545→        <StatCard
+   546→   546→          label="Avg R / Expectancy"
+   547→   547→          value={
+   548→   548→            stats.avgR != null
+   549→   549→              ? `${stats.avgR >= 0 ? "+" : ""}${stats.avgR.toFixed(2)}R`
+   550→   550→              : "—"
+   551→   551→          }
+   552→   552→          hint={stats.expectancy != null ? `$${formatPrice(stats.expectancy)}/trade` : undefined}
+   553→   553→        />
+   554→   554→      </div>
+   555→   555→
+   556→   556→      {/* Trade form */}
+   557→   557→      <Card>
+   558→   558→        <CardHeader className="pb-3">
+   559→   559→          <CardTitle className="text-sm">
+   560→   560→            {editingId ? "Edit trade" : "New trade"}
+   561→   561→            {editingId && (
+   562→   562→              <span className="ml-2 text-xs font-normal text-muted-foreground">
+   563→   563→                (P&L is recomputed on save)
+   564→   564→              </span>
+   565→   565→            )}
+   566→   566→          </CardTitle>
+   567→   567→        </CardHeader>
+   568→   568→        <CardContent className="space-y-3">
+   569→   569→          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+   570→   570→            <div className="space-y-1">
+   571→   571→              <Label htmlFor="j-symbol">Symbol</Label>
+   572→   572→              <Input
+   573→   573→                id="j-symbol"
+   574→   574→                value={form.symbol}
+   575→   575→                onChange={(e) => setForm({ ...form, symbol: e.target.value.toUpperCase() })}
+   576→   576→                placeholder="BTC"
+   577→   577→                className="h-9"
+   578→   578→              />
+   579→   579→            </div>
+   580→   580→            <div className="space-y-1">
+   581→   581→              <Label>Side</Label>
+   582→   582→              <div className="flex items-center gap-1 rounded-md border border-border bg-background p-0.5">
+   583→   583→                {(["LONG", "SHORT"] as const).map((d) => (
+   584→   584→                  <button
+   585→   585→                    key={d}
+   586→   586→                    type="button"
+   587→   587→                    onClick={() => setForm({ ...form, direction: d })}
+   588→   588→                    aria-pressed={form.direction === d}
+   589→   589→                    className={cn(
+   590→   590→                      "flex-1 rounded px-2 py-1.5 text-xs font-medium transition-colors",
+   591→   591→                      form.direction === d
+   592→   592→                        ? d === "LONG"
+   593→   593→                          ? "bg-long/20 text-long"
+   594→   594→                          : "bg-short/20 text-short"
+   595→   595→                        : "text-muted-foreground hover:text-foreground",
+   596→   596→                    )}
+   597→   597→                  >
+   598→   598→                    {d}
+   599→   599→                  </button>
+   600→   600→                ))}
+   601→   601→              </div>
+   602→   602→            </div>
+   603→   603→            <div className="space-y-1">
+   604→   604→              <Label htmlFor="j-entry">Entry price</Label>
+   605→   605→              <Input
+   606→   606→                id="j-entry"
+   607→   607→                inputMode="decimal"
+   608→   608→                value={form.entry}
+   609→   609→                onChange={(e) => setForm({ ...form, entry: e.target.value })}
+   610→   610→                placeholder="3000"
+   611→   611→                className="h-9"
+   612→   612→              />
+   613→   613→            </div>
+   614→   614→            <div className="space-y-1">
+   615→   615→              <Label htmlFor="j-exit">
+   616→   616→                Exit price <span className="text-muted-foreground">(empty = open)</span>
+   617→   617→              </Label>
+   618→   618→              <Input
+   619→   619→                id="j-exit"
+   620→   620→                inputMode="decimal"
+   621→   621→                value={form.exit}
+   622→   622→                onChange={(e) => setForm({ ...form, exit: e.target.value })}
+   623→   623→                placeholder="3300"
+   624→   624→                className="h-9"
+   625→   625→              />
+   626→   626→            </div>
+   627→   627→            <div className="space-y-1">
+   628→   628→              <Label htmlFor="j-stop">Stop loss (optional)</Label>
+   629→   629→              <Input
+   630→   630→                id="j-stop"
+   631→   631→                inputMode="decimal"
+   632→   632→                value={form.stop}
+   633→   633→                onChange={(e) => setForm({ ...form, stop: e.target.value })}
+   634→   634→                placeholder="2900"
+   635→   635→                className="h-9"
+   636→   636→              />
+   637→   637→            </div>
+   638→   638→            <div className="space-y-1">
+   639→   639→              <Label htmlFor="j-margin">Margin $ (notional = × leverage)</Label>
+   640→   640→              <Input
+   641→   641→                id="j-margin"
+   642→   642→                inputMode="decimal"
+   643→   643→                value={form.margin}
+   644→   644→                onChange={(e) => setForm({ ...form, margin: e.target.value })}
+   645→   645→                placeholder="500"
+   646→   646→                className="h-9"
+   647→   647→              />
+   648→   648→            </div>
+   649→   649→            <div className="space-y-1">
+   650→   650→              <Label htmlFor="j-lev">Leverage (optional, ×)</Label>
+   651→   651→              <Input
+   652→   652→                id="j-lev"
+   653→   653→                inputMode="decimal"
+   654→   654→                value={form.leverage}
+   655→   655→                onChange={(e) => setForm({ ...form, leverage: e.target.value })}
+   656→   656→                placeholder="2"
+   657→   657→                className="h-9"
+   658→   658→              />
+   659→   659→            </div>
+   660→   660→            <div className="grid grid-cols-2 gap-2">
+   661→   661→              <div className="space-y-1">
+   662→   662→                <Label htmlFor="j-fees">Fees $</Label>
+   663→   663→                <Input
+   664→   664→                  id="j-fees"
+   665→   665→                  inputMode="decimal"
+   666→   666→                  value={form.fees}
+   667→   667→                  onChange={(e) => setForm({ ...form, fees: e.target.value })}
+   668→   668→                  placeholder="1.05"
+   669→   669→                  className="h-9"
+   670→   670→                />
+   671→   671→              </div>
+   672→   672→              <div className="space-y-1">
+   673→   673→                <Label htmlFor="j-funding">Funding $</Label>
+   674→   674→                <Input
+   675→   675→                  id="j-funding"
+   676→   676→                  inputMode="decimal"
+   677→   677→                  value={form.funding}
+   678→   678→                  onChange={(e) => setForm({ ...form, funding: e.target.value })}
+   679→   679→                  placeholder="0.30"
+   680→   680→                  className="h-9"
+   681→   681→                />
+   682→   682→              </div>
+   683→   683→            </div>
+   684→   684→          </div>
+   685→   685→          <div className="space-y-1">
+   686→   686→            <Label htmlFor="j-notes">Notes</Label>
+   687→   687→            <Input
+   688→   688→              id="j-notes"
+   689→   689→              value={form.notes}
+   690→   690→              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+   691→   691→              placeholder="Setup, reason for entry…"
+   692→   692→              className="h-9"
+   693→   693→            />
+   694→   694→          </div>
+   695→   695→          <div className="flex flex-wrap items-center justify-between gap-3">
+   696→   696→            <p className="text-xs text-muted-foreground">
+   697→   697→              {preview ? (
+   698→   698→                <>
+   699→   699→                  Preview (net):{" "}
+   700→   700→                  <span className={preview.pnl_usd != null && preview.pnl_usd >= 0 ? "text-long font-semibold" : "text-short font-semibold"}>
+   701→   701→                    {preview.pnl_usd != null
+   702→   702→                      ? `$${formatPrice(preview.pnl_usd)}`
+   703→   703→                      : "—"}
+   704→   704→                  </span>
+   705→   705→                  {preview.roe_pct != null && (
+   706→   706→                    <span className="ml-2">ROE {formatPercent(preview.roe_pct)}</span>
+   707→   707→                  )}
+   708→   708→                  {preview.r_multiple != null && (
+   709→   709→                    <span className="ml-2">
+   710→   710→                      R {preview.r_multiple >= 0 ? "+" : ""}
+   711→   711→                      {preview.r_multiple.toFixed(2)}
+   712→   712→                    </span>
+   713→   713→                  )}
+   714→   714→                  {preview.pnl_usd == null && (
+   715→   715→                    <span className="ml-1">(fill margin for $ P&L)</span>
+   716→   716→                  )}
+   717→   717→                </>
+   718→   718→              ) : (
+   719→   719→                "Fill entry and exit to preview the net P&L."
+   720→   720→              )}
+   721→   721→            </p>
+   722→   722→            <div className="flex items-center gap-2">
+   723→   723→              {editingId && (
+   724→   724→                <Button
+   725→   725→                  type="button"
+   726→   726→                  variant="ghost"
+   727→   727→                  size="sm"
+   728→   728→                  onClick={() => {
+   729→   729→                    setEditingId(null);
+   730→   730→                    setForm(EMPTY_FORM);
+   731→   731→                    setFormError(null);
+   732→   732→                  }}
+   733→   733→                >
+   734→   734→                  Cancel edit
+   735→   735→                </Button>
+   736→   736→              )}
+   737→   737→              <Button type="button" onClick={() => void submit()} className="h-9">
+   738→   738→                {editingId ? "Save changes" : "Add trade"}
+   739→   739→              </Button>
+   740→   740→            </div>
+   741→   741→          </div>
+   742→   742→        </CardContent>
+   743→   743→      </Card>
+   744→   744→
+   745→   745→      {/* Filters */}
+   746→   746→      <div className="flex flex-wrap items-center gap-2">
+   747→   747→        <select
+   748→   748→          value={statusFilter}
+   749→   749→          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+
+[showing lines 50-749 of 1043; use offset=750 with limit to continue reading]

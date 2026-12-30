@@ -1,0 +1,1899 @@
+     1→"use client";
+     2→
+     3→// ====== Interactive candlestick chart + full drawing engine ======
+     4→//
+     5→// Chart: TradingView Lightweight Charts v5, fed by the project's real kline
+     6→// chain (Bybit -> OKX -> Binance). No demo data — when all providers fail an
+     7→// honest unavailable state is shown.
+     8→//
+     9→// Drawings:
+    10→//   - stored as {time, price} anchors (NOT screen pixels) — they stay glued
+    11→//     to market levels across zoom, scroll, resize and timeframe switches.
+    12→//   - one attached series primitive renders every drawing each frame
+    13→//     (official plugin pattern; requestUpdate() is called on state changes).
+    14→//   - stored per SYMBOL (all timeframes in one store, each drawing carries
+    15→//     its capture timeframe). Higher-timeframe drawings remain visible on
+    16→//     lower timeframes (rank(tf) >= rank(current)); legacy per-TF storage is
+    17→//     migrated once.
+    18→//   - autosaved to localStorage (debounced); named templates supported.
+    19→//   - edit: click to select, drag to move (whole shape or a single anchor),
+    20→//     Delete removes, L locks, H hides; Ctrl+Z / Ctrl+Y undo-redo.
+    21→
+    22→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+    23→import {
+    24→  createChart,
+    25→  CandlestickSeries,
+    26→  HistogramSeries,
+    27→  ColorType,
+    28→  CrosshairMode,
+    29→  type CandlestickData,
+    30→  type HistogramData,
+    31→  type IChartApi,
+    32→  type ISeriesApi,
+    33→  type ISeriesPrimitive,
+    34→  type IPrimitivePaneView,
+    35→  type IPrimitivePaneRenderer,
+    36→  type SeriesAttachedParameter,
+    37→  type MouseEventParams,
+    38→  type Logical,
+    39→  type Time,
+    40→  type UTCTimestamp,
+    41→} from "lightweight-charts";
+    42→import type { CanvasRenderingTarget2D } from "fancy-canvas";
+    43→import {
+    44→  CandlestickChart,
+    45→  RefreshCw,
+    46→  Minus,
+    47→  TrendingUp,
+    48→  Eraser,
+    49→  Pencil,
+    50→  Move,
+    51→  Undo2,
+    52→  Redo2,
+    53→  Type as TypeIcon,
+    54→  Ruler,
+    55→  MoveVertical,
+    56→  MoveUpRight,
+    57→  Square,
+    58→  SlidersHorizontal,
+    59→  Trash2,
+    60→  Eye,
+    61→  EyeOff,
+    62→  Lock,
+    63→  LockOpen,
+    64→  Save,
+    65→  FolderOpen,
+    66→  ArrowUpRight,
+    67→  ArrowDownRight,
+    68→  MousePointer2,
+    69→} from "lucide-react";
+    70→import { cn } from "@/lib/utils";
+    71→import { api, ApiError } from "@/lib/api";
+    72→import { Skeleton } from "@/components/ui/skeleton";
+    73→import { Button } from "@/components/ui/button";
+    74→
+    75→// Theme colors (match globals.css: long=turquoise, short=red; concrete sRGB
+    76→// strings are required on canvas).
+    77→const UP_COLOR = "#3ecfae";
+    78→const DOWN_COLOR = "#ea5550";
+    79→
+    80→const PALETTE = [
+    81→  "#3ecfae", // teal (long)
+    82→  "#ea5550", // red (short)
+    83→  "#f59e0b", // amber
+    84→  "#60a5fa", // blue
+    85→  "#a78bfa", // violet
+    86→  "#cbd5e1", // light gray
+    87→];
+    88→
+    89→type Tf = "15" | "60" | "240" | "D" | "W";
+    90→const TF_LABEL: Record<Tf, string> = {
+    91→  "15": "15m",
+    92→  "60": "1h",
+    93→  "240": "4h",
+    94→  D: "1D",
+    95→  W: "1W",
+    96→};
+    97→const TFS: Tf[] = ["15", "60", "240", "D", "W"];
+    98→const TF_RANK: Record<Tf, number> = { "15": 1, "60": 2, "240": 3, D: 4, W: 5 };
+    99→
+   100→interface Candle {
+   101→  time: number; // unix ms
+   102→  open: number;
+   103→  high: number;
+   104→  low: number;
+   105→  close: number;
+   106→  volume: number;
+   107→}
+   108→
+   109→interface HoverInfo {
+   110→  o: number;
+   111→  h: number;
+   112→  l: number;
+   113→  c: number;
+   114→  v: number;
+   115→  time: number;
+   116→}
+   117→
+   118→// ====== Drawing model ======
+   119→
+   120→type ToolType =
+   121→  | "cursor" // select/move (default, not persisted)
+   122→  | "hline"
+   123→  | "vline"
+   124→  | "trend"
+   125→  | "ray"
+   126→  | "rect"
+   127→  | "channel"
+   128→  | "fib"
+   129→  | "fibext"
+   130→  | "text"
+   131→  | "measure"
+   132→  | "long"
+   133→  | "short";
+   134→
+   135→interface DrawPoint {
+   136→  time: number; // unix seconds (aligned to bar opens)
+   137→  price: number;
+   138→}
+   139→
+   140→interface Drawing {
+   141→  id: string;
+   142→  type: Exclude<ToolType, "cursor">;
+   143→  tf: Tf; // capture timeframe (drives cross-TF visibility)
+   144→  points: DrawPoint[];
+   145→  color: string;
+   146→  width: number; // 1..3
+   147→  locked?: boolean;
+   148→  hidden?: boolean;
+   149→  text?: string;
+   150→}
+   151→
+   152→const TOOL_POINTS: Record<Exclude<ToolType, "cursor">, number> = {
+   153→  hline: 1,
+   154→  vline: 1,
+   155→  text: 1,
+   156→  trend: 2,
+   157→  ray: 2,
+   158→  rect: 2,
+   159→  fib: 2,
+   160→  fibext: 2,
+   161→  measure: 2,
+   162→  channel: 3,
+   163→  long: 3,
+   164→  short: 3,
+   165→};
+   166→
+   167→const TOOL_DEFAULT_COLOR: Record<Exclude<ToolType, "cursor">, string> = {
+   168→  hline: PALETTE[3],
+   169→  vline: PALETTE[5],
+   170→  text: PALETTE[2],
+   171→  trend: PALETTE[0],
+   172→  ray: PALETTE[0],
+   173→  rect: PALETTE[2],
+   174→  channel: PALETTE[4],
+   175→  fib: PALETTE[4],
+   176→  fibext: PALETTE[4],
+   177→  measure: PALETTE[5],
+   178→  long: PALETTE[0],
+   179→  short: PALETTE[1],
+   180→};
+   181→
+   182→const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+   183→const FIBEXT_LEVELS = [0, 0.382, 0.618, 1, 1.618, 2.618];
+   184→
+   185→const TOOL_HINT: Record<ToolType, string> = {
+   186→  cursor: "",
+   187→  hline: "Click to place a horizontal price line",
+   188→  vline: "Click to place a vertical time line",
+   189→  trend: "Click the first point, then the second",
+   190→  ray: "Click the anchor, then the direction point (extends to the edge)",
+   191→  rect: "Click two opposite corners of the zone",
+   192→  channel: "Click two points of the main line, then a third for the width",
+   193→  fib: "Click the swing start, then the swing end",
+   194→  fibext: "Click the start, then the end (levels project beyond it)",
+   195→  text: "Click where the note should go",
+   196→  measure: "Click the start, then the end — summary is shown and the tool clears itself",
+   197→  long: "Long tool: click ENTRY, then STOP, then TARGET",
+   198→  short: "Short tool: click ENTRY, then STOP, then TARGET",
+   199→};
+   200→
+   201→// ====== Storage (v2: one store per symbol; legacy per-TF keys migrated) ======
+   202→
+   203→function drawStoreKey(symbol: string): string {
+   204→  return `mp-draw2-${symbol.toUpperCase()}`;
+   205→}
+   206→
+   207→function newDrawId(): string {
+   208→  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+   209→    return crypto.randomUUID();
+   210→  }
+   211→  return `d-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+   212→}
+   213→
+   214→function validPoints(d: unknown, need: number): boolean {
+   215→  const pts = (d as { points?: unknown }).points;
+   216→  if (!Array.isArray(pts) || pts.length < need) return false;
+   217→  return pts.every(
+   218→    (p) =>
+   219→      !!p &&
+   220→      typeof (p as DrawPoint).time === "number" &&
+   221→      Number.isFinite((p as DrawPoint).time) &&
+   222→      typeof (p as DrawPoint).price === "number" &&
+   223→      Number.isFinite((p as DrawPoint).price) &&
+   224→      (p as DrawPoint).price > 0,
+   225→  );
+   226→}
+   227→
+   228→function sanitize(items: unknown): Drawing[] {
+   229→  if (!Array.isArray(items)) return [];
+   230→  const out: Drawing[] = [];
+   231→  for (const it of items) {
+   232→    const d = it as Partial<Drawing>;
+   233→    if (!d || typeof d.id !== "string") continue;
+   234→    const type = d.type as Exclude<ToolType, "cursor">;
+   235→    if (!(type in TOOL_POINTS)) continue;
+   236→    if (!validPoints({ points: d.points }, TOOL_POINTS[type])) continue;
+   237→    if ((d.tf as Tf) in TF_RANK === false) continue;
+   238→    out.push({
+   239→      id: d.id,
+   240→      type,
+   241→      tf: d.tf as Tf,
+   242→      points: d.points as DrawPoint[],
+   243→      color: typeof d.color === "string" ? d.color : TOOL_DEFAULT_COLOR[type],
+   244→      width: typeof d.width === "number" && d.width >= 1 && d.width <= 3 ? d.width : 1,
+   245→      locked: Boolean(d.locked),
+   246→      hidden: Boolean(d.hidden),
+   247→      text: typeof d.text === "string" ? d.text : undefined,
+   248→    });
+   249→  }
+   250→  return out;
+   251→}
+   252→
+   253→function loadAllDrawings(symbol: string): Drawing[] {
+   254→  if (typeof window === "undefined") return [];
+   255→  const sym = symbol.toUpperCase();
+   256→  try {
+   257→    const raw = window.localStorage.getItem(drawStoreKey(sym));
+   258→    if (raw) {
+   259→      const parsed = JSON.parse(raw) as { items?: unknown };
+   260→      return sanitize(parsed?.items);
+   261→    }
+   262→    // Legacy migration: mp-draw-SYM-TF (hline/trend only, no ids/styles).
+   263→    const legacy: Drawing[] = [];
+   264→    for (const tf of TFS) {
+   265→      const old = window.localStorage.getItem(`mp-draw-${sym}-${tf}`);
+   266→      if (!old) continue;
+   267→      try {
+   268→        const arr = JSON.parse(old) as Array<{ type?: string; points?: DrawPoint[] }>;
+   269→        for (const o of arr) {
+   270→          const type = o?.type === "hline" || o?.type === "trend" ? o.type : null;
+   271→          if (!type || !Array.isArray(o.points)) continue;
+   272→          legacy.push({
+   273→            id: newDrawId(),
+   274→            type,
+   275→            tf,
+   276→            points: o.points,
+   277→            color: TOOL_DEFAULT_COLOR[type],
+   278→            width: 1,
+   279→          });
+   280→        }
+   281→        window.localStorage.removeItem(`mp-draw-${sym}-${tf}`);
+   282→      } catch {
+   283→        /* skip broken legacy entry */
+   284→      }
+   285→    }
+   286→    if (legacy.length > 0) {
+   287→      saveAllDrawings(sym, legacy);
+   288→    }
+   289→    return sanitize(legacy);
+   290→  } catch {
+   291→    return [];
+   292→  }
+   293→}
+   294→
+   295→function saveAllDrawings(symbol: string, items: Drawing[]): void {
+   296→  try {
+   297→    window.localStorage.setItem(
+   298→      drawStoreKey(symbol),
+   299→      JSON.stringify({ version: 2, items: items.filter((d) => d.type !== "measure") }),
+   300→    );
+   301→  } catch {
+   302→    /* storage unavailable — drawings stay session-only */
+   303→  }
+   304→}
+   305→
+   306→// ====== Geometry helpers ======
+   307→
+   308→interface Px {
+   309→  x: number | null;
+   310→  y: number | null;
+   311→}
+   312→
+   313→function distToSegment(
+   314→  px: number,
+   315→  py: number,
+   316→  x1: number,
+   317→  y1: number,
+   318→  x2: number,
+   319→  y2: number,
+   320→): number {
+   321→  const dx = x2 - x1;
+   322→  const dy = y2 - y1;
+   323→  const len2 = dx * dx + dy * dy;
+   324→  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+   325→  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+   326→  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+   327→}
+   328→
+   329→interface FrameCtx {
+   330→  series: ISeriesApi<"Candlestick">;
+   331→  ts: ReturnType<IChartApi["timeScale"]>;
+   332→  width: number;
+   333→  height: number;
+   334→  firstBarTime: number;
+   335→  barSec: number;
+   336→}
+   337→
+   338→function toPx(d: DrawPoint, f: FrameCtx): Px {
+   339→  const idx = f.ts.timeToIndex(d.time as UTCTimestamp, true);
+   340→  const x = idx != null ? f.ts.logicalToCoordinate(idx as unknown as Logical) : null;
+   341→  const y = f.series.priceToCoordinate(d.price);
+   342→  return { x, y };
+   343→}
+   344→
+   345→/** Screen point -> drawing anchor (bar-aligned time + price). */
+   346→function capturePoint(
+   347→  x: number,
+   348→  y: number,
+   349→  f: FrameCtx,
+   350→): DrawPoint | null {
+   351→  const price = f.series.coordinateToPrice(y);
+   352→  if (price == null || !Number.isFinite(price) || price <= 0) return null;
+   353→  const logical = f.ts.coordinateToLogical(x);
+   354→  if (logical == null) return null;
+   355→  const time = f.firstBarTime + Math.round(Number(logical)) * f.barSec;
+   356→  if (!Number.isFinite(time)) return null;
+   357→  return { time, price };
+   358→}
+   359→
+   360→// ====== The single drawing-layer primitive ======
+   361→
+   362→interface LayerState {
+   363→  drawings: Drawing[];
+   364→  selectedId: string | null;
+   365→  mode: ToolType;
+   366→  pending: DrawPoint[]; // anchors captured so far for the armed tool
+   367→  hover: DrawPoint | null; // live crosshair anchor for previews
+   368→}
+   369→
+   370→class DrawLayer implements ISeriesPrimitive {
+   371→  private _requestUpdate: (() => void) | null = null;
+   372→  constructor(
+   373→    private readonly _getFrame: () => FrameCtx | null,
+   374→    private readonly _getState: () => LayerState,
+   375→  ) {}
+   376→
+   377→  attached(param: SeriesAttachedParameter<Time>): void {
+   378→    this._requestUpdate = param.requestUpdate;
+   379→  }
+   380→  detached(): void {
+   381→    this._requestUpdate = null;
+   382→  }
+   383→  requestUpdate(): void {
+   384→    this._requestUpdate?.();
+   385→  }
+   386→
+   387→  paneViews(): IPrimitivePaneView[] {
+   388→    return [new LayerPaneView(this._getFrame, this._getState)];
+   389→  }
+   390→}
+   391→
+   392→class LayerPaneView implements IPrimitivePaneView {
+   393→  constructor(
+   394→    private readonly _getFrame: () => FrameCtx | null,
+   395→    private readonly _getState: () => LayerState,
+   396→  ) {}
+   397→  renderer(): IPrimitivePaneRenderer {
+   398→    return new LayerRenderer(this._getFrame, this._getState);
+   399→  }
+   400→}
+   401→
+   402→const ALPHA = (hex: string, a: string) => `${hex}${a}`;
+   403→
+   404→class LayerRenderer implements IPrimitivePaneRenderer {
+   405→  constructor(
+   406→    private readonly _getFrame: () => FrameCtx | null,
+   407→    private readonly _getState: () => LayerState,
+   408→  ) {}
+   409→
+   410→  draw(target: CanvasRenderingTarget2D): void {
+   411→    const frame = this._getFrame();
+   412→    const state = this._getState();
+   413→    if (!frame) return;
+   414→
+   415→    target.useMediaCoordinateSpace((scope) => {
+   416→      const ctx = scope.context;
+   417→      const W = scope.mediaSize.width;
+   418→      const H = scope.mediaSize.height;
+   419→      frame.width = W;
+   420→      frame.height = H;
+   421→      ctx.save();
+   422→      ctx.font = "10px ui-monospace, monospace";
+   423→
+   424→      const curRank = TF_RANK[curTfValue] ?? 2;
+   425→
+   426→      const visible = state.drawings.filter(
+   427→        (d) =>
+   428→          !d.hidden &&
+   429→          d.type !== "measure" &&
+   430→          TF_RANK[d.tf] >= curRank,
+   431→      );
+   432→
+   433→      for (const d of visible) {
+   434→        const pts = d.points.map((p) => toPx(p, frame));
+   435→        const selected = d.id === state.selectedId;
+   436→        ctx.save();
+   437→        ctx.lineWidth = d.width;
+   438→        ctx.strokeStyle = d.color;
+   439→        ctx.fillStyle = d.color;
+   440→        this.drawOne(ctx, frame, d, pts, W, H);
+   441→        if (selected) {
+   442→          ctx.fillStyle = "#ffffff";
+   443→          ctx.strokeStyle = d.color;
+   444→          ctx.lineWidth = 1.5;
+   445→          for (const p of pts) {
+   446→            if (p.x == null || p.y == null) continue;
+   447→            ctx.beginPath();
+   448→            ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
+   449→            ctx.fill();
+   450→            ctx.stroke();
+   451→          }
+   452→          if (d.locked) {
+   453→            ctx.font = "bold 10px ui-monospace, monospace";
+   454→            ctx.fillStyle = PALETTE[5];
+   455→            ctx.fillText("LOCKED", 6, 12);
+   456→            ctx.font = "10px ui-monospace, monospace";
+   457→          }
+   458→        }
+   459→        ctx.restore();
+   460→      }
+   461→
+   462→      // Pending-tool preview (ghost of the shape being captured).
+   463→      const need = state.mode !== "cursor" ? TOOL_POINTS[state.mode] : 0;
+   464→      if (need > 0 && state.hover) {
+   465→        const pts = [...state.pending, state.hover].map((p) => toPx(p, frame));
+   466→        const ghost: Drawing = {
+   467→          id: "__ghost",
+   468→          type: state.mode as Exclude<ToolType, "cursor">,
+   469→          tf: curTfValue,
+   470→          points: state.pending.concat(state.hover),
+   471→          color: TOOL_DEFAULT_COLOR[state.mode as Exclude<ToolType, "cursor">],
+   472→          width: 1,
+   473→        };
+   474→        ctx.save();
+   475→        ctx.globalAlpha = 0.55;
+   476→        ctx.setLineDash([4, 3]);
+   477→        this.drawOne(ctx, frame, ghost, pts, W, H);
+   478→        ctx.restore();
+   479→      } else if (need === 1 && state.hover) {
+   480→        // crosshair point marker for 1-click tools
+   481→        const p = toPx(state.hover, frame);
+   482→        if (p.x != null && p.y != null) {
+   483→          ctx.save();
+   484→          ctx.strokeStyle = PALETTE[5];
+   485→          ctx.setLineDash([3, 3]);
+   486→          ctx.beginPath();
+   487→          ctx.moveTo(p.x, 0);
+   488→          ctx.lineTo(p.x, H);
+   489→          ctx.moveTo(0, p.y);
+   490→          ctx.lineTo(W, p.y);
+   491→          ctx.stroke();
+   492→          ctx.restore();
+   493→        }
+   494→      }
+   495→      ctx.restore();
+   496→    });
+   497→  }
+   498→
+   499→  private drawOne(
+   500→    ctx: CanvasRenderingContext2D,
+   501→    f: FrameCtx,
+   502→    d: Drawing,
+   503→    pts: Px[],
+   504→    W: number,
+   505→    H: number,
+   506→  ): void {
+   507→    const ready = pts.every((p) => p.x != null && p.y != null);
+   508→    const label = (x: number, y: number, text: string, color: string) => {
+   509→      ctx.font = "10px ui-monospace, monospace";
+   510→      const w = ctx.measureText(text).width + 8;
+   511→      ctx.globalAlpha = 0.92;
+   512→      ctx.fillStyle = "rgba(15, 19, 26, 0.9)";
+   513→      ctx.fillRect(x, y - 8, w, 16);
+   514→      ctx.fillStyle = color;
+   515→      ctx.fillText(text, x + 4, y + 3.5);
+   516→      ctx.globalAlpha = 1;
+   517→      ctx.font = "10px ui-monospace, monospace";
+   518→    };
+   519→
+   520→    switch (d.type) {
+   521→      case "hline": {
+   522→        if (pts[0]?.y == null) return;
+   523→        const y = pts[0].y as number;
+   524→        ctx.setLineDash([]);
+   525→        ctx.beginPath();
+   526→        ctx.moveTo(0, y);
+   527→        ctx.lineTo(W, y);
+   528→        ctx.stroke();
+   529→        label(W - 70, y, fmtPrice(d.points[0].price), d.color);
+   530→        return;
+   531→      }
+   532→      case "vline": {
+   533→        if (pts[0]?.x == null) return;
+   534→        const x = pts[0].x as number;
+   535→        ctx.setLineDash([]);
+   536→        ctx.beginPath();
+   537→        ctx.moveTo(x, 0);
+   538→        ctx.lineTo(x, H);
+   539→        ctx.stroke();
+   540→        return;
+   541→      }
+   542→      case "trend": {
+   543→        if (!ready) return;
+   544→        ctx.setLineDash([]);
+   545→        ctx.beginPath();
+   546→        ctx.moveTo(pts[0].x as number, pts[0].y as number);
+   547→        ctx.lineTo(pts[1].x as number, pts[1].y as number);
+   548→        ctx.stroke();
+   549→        return;
+   550→      }
+   551→      case "ray": {
+   552→        if (!ready) return;
+   553→        const [a, b] = pts as { x: number; y: number }[];
+   554→        // Extend from a through b to the canvas edge.
+   555→        const dx = b.x - a.x;
+   556→        const dy = b.y - a.y;
+   557→        let tMax = Infinity;
+   558→        if (dx !== 0) tMax = Math.min(tMax, (dx > 0 ? W - a.x : 0 - a.x) / dx);
+   559→        if (dy !== 0) tMax = Math.min(tMax, (dy > 0 ? H - a.y : 0 - a.y) / dy);
+   560→        ctx.setLineDash([]);
+   561→        ctx.beginPath();
+   562→        ctx.moveTo(a.x, a.y);
+   563→        ctx.lineTo(a.x + dx * tMax, a.y + dy * tMax);
+   564→        ctx.stroke();
+   565→        return;
+   566→      }
+   567→      case "rect": {
+   568→        if (!ready) return;
+   569→        const [a, b] = pts as { x: number; y: number }[];
+   570→        const x = Math.min(a.x, b.x);
+   571→        const y = Math.min(a.y, b.y);
+   572→        const w = Math.abs(b.x - a.x);
+   573→        const h = Math.abs(b.y - a.y);
+   574→        ctx.setLineDash([]);
+   575→        ctx.globalAlpha = 0.14;
+   576→        ctx.fillRect(x, y, w, h);
+   577→        ctx.globalAlpha = 1;
+   578→        ctx.strokeRect(x, y, w, h);
+   579→        return;
+   580→      }
+   581→      case "channel": {
+   582→        if (pts.length < 3 || !ready) return;
+   583→        const [a, b, c] = pts as { x: number; y: number }[];
+   584→        // Offset vector: c minus its projection onto ab.
+   585→        const dx = b.x - a.x;
+   586→        const dy = b.y - a.y;
+   587→        const len2 = dx * dx + dy * dy || 1;
+   588→        const t = ((c.x - a.x) * dx + (c.y - a.y) * dy) / len2;
+   589→        const projX = a.x + t * dx;
+   590→        const projY = a.y + t * dy;
+   591→        const ox = c.x - projX;
+   592→        const oy = c.y - projY;
+   593→        ctx.setLineDash([]);
+   594→        ctx.globalAlpha = 0.12;
+   595→        ctx.beginPath();
+   596→        ctx.moveTo(a.x, a.y);
+   597→        ctx.lineTo(b.x, b.y);
+   598→        ctx.lineTo(b.x + ox, b.y + oy);
+   599→        ctx.lineTo(a.x + ox, a.y + oy);
+   600→        ctx.closePath();
+   601→        ctx.fill();
+   602→        ctx.globalAlpha = 1;
+   603→        ctx.beginPath();
+   604→        ctx.moveTo(a.x, a.y);
+   605→        ctx.lineTo(b.x, b.y);
+   606→        ctx.moveTo(a.x + ox, a.y + oy);
+   607→        ctx.lineTo(b.x + ox, b.y + oy);
+   608→        ctx.stroke();
+   609→        return;
+   610→      }
+   611→      case "fib":
+   612→      case "fibext": {
+   613→        if (!ready) return;
+   614→        const [a, b] = pts as { x: number; y: number }[];
+   615→        const p0 = d.points[0].price;
+   616→        const p1 = d.points[1].price;
+   617→        const levels = d.type === "fib" ? FIB_LEVELS : FIBEXT_LEVELS;
+   618→        const xMin = Math.min(a.x, b.x);
+   619→        const xMax =
+   620→          d.type === "fib"
+   621→            ? Math.max(a.x, b.x)
+   622→            : Math.max(a.x, b.x) + Math.abs(b.x - a.x);
+   623→        ctx.setLineDash([]);
+   624→        for (let i = 0; i < levels.length; i++) {
+   625→          const L = levels[i];
+   626→          const price =
+   627→            d.type === "fib" ? p0 + (p1 - p0) * L : p1 + (p1 - p0) * L;
+   628→          const y = f.series.priceToCoordinate(price);
+   629→          if (y == null) continue;
+   630→          // band fill between consecutive levels
+   631→          if (i < levels.length - 1) {
+   632→            const price2 =
+   633→              d.type === "fib"
+   634→                ? p0 + (p1 - p0) * levels[i + 1]
+   635→                : p1 + (p1 - p0) * levels[i + 1];
+   636→            const y2 = f.series.priceToCoordinate(price2);
+   637→            if (y2 != null) {
+   638→              ctx.globalAlpha = 0.07;
+   639→              ctx.fillStyle = d.color;
+   640→              ctx.fillRect(xMin, Math.min(y, y2), Math.max(4, xMax - xMin), Math.abs(y2 - y));
+   641→              ctx.globalAlpha = 1;
+   642→            }
+   643→          }
+   644→          ctx.beginPath();
+   645→          ctx.moveTo(xMin, y);
+   646→          ctx.lineTo(xMax, y);
+   647→          ctx.stroke();
+   648→          label(xMin + 2, y, `${L} — ${fmtPrice(price)}`, d.color);
+   649→        }
+   650→        return;
+   651→      }
+   652→      case "text": {
+   653→        if (pts[0]?.x == null || pts[0]?.y == null) return;
+   654→        const text = d.text ?? "Note";
+   655→        label(pts[0].x as number, pts[0].y as number, text, d.color);
+   656→        return;
+   657→      }
+   658→      case "measure": {
+   659→        if (!ready) return;
+   660→        const [a, b] = pts as { x: number; y: number }[];
+   661→        ctx.setLineDash([4, 3]);
+   662→        ctx.beginPath();
+   663→        ctx.moveTo(a.x, a.y);
+   664→        ctx.lineTo(b.x, b.y);
+   665→        ctx.stroke();
+   666→        ctx.setLineDash([]);
+   667→        const p0 = d.points[0].price;
+   668→        const p1 = d.points[1].price;
+   669→        const pct = ((p1 - p0) / p0) * 100;
+   670→        const bars = Math.round(
+   671→          Math.abs(d.points[1].time - d.points[0].time) / (f.barSec || 1),
+   672→        );
+   673→        label(
+   674→          (a.x + b.x) / 2 + 8,
+   675→          (a.y + b.y) / 2,
+   676→          `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}% · ${bars} bars · ${fmtPrice(p1 - p0)}`,
+   677→          pct >= 0 ? UP_COLOR : DOWN_COLOR,
+   678→        );
+   679→        return;
+   680→      }
+   681→      case "long":
+   682→      case "short": {
+   683→        if (d.points.length < 3) return;
+   684→        const entry = d.points[0].price;
+   685→        const stop = d.points[1].price;
+   686→        const target = d.points[2].price;
+   687→        const yE = f.series.priceToCoordinate(entry);
+   688→        const yS = f.series.priceToCoordinate(stop);
+   689→        const yT = f.series.priceToCoordinate(target);
+   690→        if (yE == null) return;
+   691→        const good = d.type === "long" ? UP_COLOR : DOWN_COLOR;
+   692→        const bad = d.type === "long" ? DOWN_COLOR : UP_COLOR;
+   693→        ctx.setLineDash([]);
+   694→        // target zone (entry -> target)
+   695→        if (yT != null) {
+   696→          ctx.globalAlpha = 0.15;
+   697→          ctx.fillStyle = good;
+   698→          ctx.fillRect(0, Math.min(yE, yT), W, Math.abs(yT - yE));
+   699→          ctx.globalAlpha = 1;
+   700→          label(W - 150, yT, `TARGET ${fmtPrice(target)}`, good);
+   701→        }
+   702→        // stop zone (stop -> entry)
+   703→        if (yS != null) {
+   704→          ctx.globalAlpha = 0.15;
+   705→          ctx.fillStyle = bad;
+   706→          ctx.fillRect(0, Math.min(yE, yS), W, Math.abs(yS - yE));
+   707→          ctx.globalAlpha = 1;
+   708→          label(W - 150, yS, `STOP ${fmtPrice(stop)}`, bad);
+   709→        }
+   710→        ctx.strokeStyle = PALETTE[5];
+   711→        ctx.beginPath();
+   712→        ctx.moveTo(0, yE);
+   713→        ctx.lineTo(W, yE);
+   714→        ctx.stroke();
+   715→        label(W - 150, yE, `ENTRY ${fmtPrice(entry)}`, PALETTE[5]);
+   716→        return;
+   717→      }
+   718→    }
+   719→  }
+   720→}
+   721→
+   722→// The current timeframe + live drawing state live at module level (the coin
+   723→// page mounts exactly one chart) so the renderer's paint closure and the
+   724→// component's effects share the same object without passing refs around.
+   725→let curTfValue: Tf = "60";
+   726→const LIVE_STATE: LayerState = {
+   727→  drawings: [],
+   728→  selectedId: null,
+   729→  mode: "cursor",
+   730→  pending: [],
+   731→  hover: null,
+   732→};
+   733→
+   734→// ====== formatting ======
+   735→
+   736→function fmtPrice(n: number): string {
+   737→  if (n >= 1000) return n.toLocaleString("en-US", { maximumFractionDigits: 0 });
+   738→  if (n >= 1) return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+   739→  return n.toLocaleString("en-US", { maximumFractionDigits: 6 });
+   740→}
+   741→
+   742→function fmtVol(n: number): string {
+   743→  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+   744→  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+   745→  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+   746→  return String(Math.round(n));
+   747→}
+   748→
+   749→function fmtTime(unixMs: number): string {
+   750→  return new Date(unixMs).toLocaleString("en-US", {
+   751→    month: "short",
+   752→    day: "numeric",
+   753→    hour: "2-digit",
+   754→    minute: "2-digit",
+   755→    hour12: false,
+   756→  });
+   757→}
+   758→
+   759→// ====== Component ======
+   760→
+   761→export function CandleChart({ symbol }: { symbol: string }) {
+   762→  const [tf, setTf] = useState<Tf>("60");
+   763→  const [loading, setLoading] = useState(true);
+   764→  const [error, setError] = useState<string | null>(null);
+   765→  const [candles, setCandles] = useState<Candle[]>([]);
+   766→  const [source, setSource] = useState<string | null>(null);
+   767→  const [hover, setHover] = useState<HoverInfo | null>(null);
+   768→  // Drawings live in a ref (read by canvas handlers) mirrored into state for
+   769→  // rendering; both are updated together by setDr (never during render).
+   770→  const drawingsRef = useRef<Drawing[]>([]);
+   771→  const [drawings, setDrawingsState] = useState<Drawing[]>([]);
+   772→  const setDr = useCallback((next: Drawing[]) => {
+   773→    drawingsRef.current = next;
+   774→    LIVE_STATE.drawings = next;
+   775→    setDrawingsState(next);
+   776→  }, []);
+   777→  const [tool, setTool] = useState<ToolType>("cursor");
+   778→  const [selectedId, setSelectedId] = useState<string | null>(null);
+   779→  const [pendingCount, setPendingCount] = useState(0);
+   780→  const [defaults, setDefaults] = useState({ color: PALETTE[0], width: 1 });
+   781→  const [histLen, setHistLen] = useState(0);
+   782→  const [redoLen, setRedoLen] = useState(0);
+   783→  const [measureInfo, setMeasureInfo] = useState<string | null>(null);
+   784→  const [templates, setTemplates] = useState<string[]>([]);
+   785→  const reqId = useRef(0);
+   786→
+   787→  const containerRef = useRef<HTMLDivElement | null>(null);
+   788→  const chartRef = useRef<IChartApi | null>(null);
+   789→  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+   790→  const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+   791→  const layerRef = useRef<DrawLayer | null>(null);
+   792→  const frameRef = useRef<FrameCtx | null>(null);
+   793→  const pendingPtsRef = useRef<DrawPoint[]>([]);
+   794→  const draggingRef = useRef<{
+   795→    id: string;
+   796→    handleIdx: number | null;
+   797→    orig: Drawing;
+   798→    moved: boolean;
+   799→    start: DrawPoint;
+   800→  } | null>(null);
+   801→  const historyRef = useRef<Drawing[][]>([]);
+   802→  const redoRef = useRef<Drawing[][]>([]);
+   803→  const lastFitKeyRef = useRef<string>("");
+   804→  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+   805→  const toolRef = useRef<ToolType>("cursor");
+   806→  const selectedRef = useRef<string | null>(null);
+   807→  // Handler refs: the chart subscriptions are created once, but the real
+   808→  // logic is re-assigned every render — no stale closures (audit lesson).
+   809→  const clickHandlerRef = useRef<(param: MouseEventParams) => void>(() => {});
+   810→  const pointerDownRef = useRef<(e: PointerEvent) => void>(() => {});
+   811→  const autosaveRef = useRef<() => void>(() => {});
+   812→
+   813→  const userIdForDraw = symbol.toUpperCase();
+   814→
+   815→  const repaint = useCallback(() => {
+   816→    layerRef.current?.requestUpdate();
+   817→  }, []);
+   818→
+   819→  const load = useCallback(
+   820→    async (timeframe: Tf) => {
+   821→      const id = ++reqId.current;
+   822→      setLoading(true);
+   823→      try {
+   824→        const data = await api.klines(symbol, timeframe, 300);
+   825→        if (id !== reqId.current) return;
+   826→        setCandles(data.candles);
+   827→        setSource(data.source);
+   828→        setError(null);
+   829→      } catch (err) {
+   830→        if (id !== reqId.current) return;
+   831→        setCandles([]);
+   832→        setSource(null);
+   833→        setError(
+   834→          err instanceof ApiError ? err.message : "Failed to load chart data",
+   835→        );
+   836→      } finally {
+   837→        if (id === reqId.current) setLoading(false);
+   838→      }
+   839→    },
+   840→    [symbol],
+   841→  );
+   842→
+   843→  // Create the chart once; destroy on unmount.
+   844→  useEffect(() => {
+   845→    const el = containerRef.current;
+   846→    if (!el) return;
+   847→
+   848→    const chart = createChart(el, {
+   849→      autoSize: true,
+   850→      layout: {
+   851→        background: { type: ColorType.Solid, color: "transparent" },
+   852→        textColor: "#9ca3af",
+   853→        fontSize: 11,
+   854→      },
+   855→      grid: {
+   856→        vertLines: { color: "rgba(148, 163, 184, 0.08)" },
+   857→        horzLines: { color: "rgba(148, 163, 184, 0.08)" },
+   858→      },
+   859→      rightPriceScale: { borderColor: "rgba(148, 163, 184, 0.2)" },
+   860→      timeScale: {
+   861→        borderColor: "rgba(148, 163, 184, 0.2)",
+   862→        timeVisible: true,
+   863→        secondsVisible: false,
+   864→      },
+   865→      crosshair: {
+   866→        mode: CrosshairMode.Normal,
+   867→        vertLine: { labelBackgroundColor: "#1f2937" },
+   868→        horzLine: { labelBackgroundColor: "#1f2937" },
+   869→      },
+   870→    });
+   871→
+   872→    const candleSeries = chart.addSeries(CandlestickSeries, {
+   873→      upColor: UP_COLOR,
+   874→      downColor: DOWN_COLOR,
+   875→      wickUpColor: UP_COLOR,
+   876→      wickDownColor: DOWN_COLOR,
+   877→      borderVisible: false,
+   878→      priceFormat: { type: "price", precision: 6, minMove: 0.000001 },
+   879→    });
+   880→
+   881→    const volSeries = chart.addSeries(HistogramSeries, {
+   882→      priceFormat: { type: "volume" },
+   883→      priceScaleId: "vol",
+   884→      color: UP_COLOR,
+   885→    });
+   886→    chart.priceScale("vol").applyOptions({
+   887→      scaleMargins: { top: 0.82, bottom: 0 },
+   888→    });
+   889→
+   890→    chart.subscribeCrosshairMove((param) => {
+   891→      const f = frameRef.current;
+   892→      // Legend
+   893→      const bar = param.seriesData.get(candleSeries) as
+   894→        | CandlestickData<UTCTimestamp>
+   895→        | undefined;
+   896→      const volBar = param.seriesData.get(volSeries) as
+   897→        | HistogramData<UTCTimestamp>
+   898→        | undefined;
+   899→      if (bar && param.time) {
+   900→        setHover({
+   901→          o: bar.open,
+   902→          h: bar.high,
+   903→          l: bar.low,
+   904→          c: bar.close,
+   905→          v: volBar?.value ?? 0,
+   906→          time: Number(param.time) * 1000,
+   907→        });
+   908→      } else {
+   909→        setHover(null);
+   910→      }
+   911→      if (!f || !param.point) return;
+   912→      // Live hover anchor for previews
+   913→      const pt = capturePoint(param.point.x, param.point.y, f);
+   914→      LIVE_STATE.hover = pt;
+   915→      repaint();
+   916→      // Drag-move of the selected drawing
+   917→      const drag = draggingRef.current;
+   918→      if (drag && pt) {
+   919→        const orig = drag.orig;
+   920→        const dt = pt.time - drag.start.time;
+   921→        const dp = pt.price - drag.start.price;
+   922→        setDr(
+   923→          drawingsRef.current.map((d) => {
+   924→            if (d.id !== drag.id) return d;
+   925→            if (drag.handleIdx != null) {
+   926→              const points = d.points.map((p, i) =>
+   927→                i === drag.handleIdx
+   928→                  ? { time: orig.points[i].time + dt, price: orig.points[i].price + dp }
+   929→                  : p,
+   930→              );
+   931→              return { ...d, points };
+   932→            }
+   933→            return {
+   934→              ...d,
+   935→              points: d.points.map((p, i) => ({
+   936→                time: orig.points[i].time + dt,
+   937→                price: orig.points[i].price + dp,
+   938→              })),
+   939→            };
+   940→          }),
+   941→        );
+   942→        drag.moved = true;
+   943→      }
+   944→    });
+   945→
+   946→    // Drawing-mode click handling. The real logic lives in clickHandlerRef
+   947→    // (re-assigned every render) so this one-time subscription never goes
+   948→    // stale — the classic bug the previous version suffered from.
+   949→    chart.subscribeClick((param: MouseEventParams) => {
+   950→      clickHandlerRef.current(param);
+   951→    });
+   952→
+   953→    // Drag plumbing on the container (button press state is not exposed by
+   954→    // the chart's subscriptions).
+   955→    const onPointerDown = (e: PointerEvent) => {
+   956→      pointerDownRef.current(e);
+   957→    };
+   958→    const onPointerUp = () => {
+   959→      draggingRef.current = null;
+   960→      autosaveRef.current();
+   961→    };
+   962→    el.addEventListener("pointerdown", onPointerDown);
+   963→    window.addEventListener("pointerup", onPointerUp);
+   964→
+   965→    const layer = new DrawLayer(
+   966→      () => frameRef.current,
+   967→      () => LIVE_STATE,
+   968→    );
+   969→    try {
+   970→      candleSeries.attachPrimitive(layer);
+   971→      layerRef.current = layer;
+   972→    } catch {
+   973→      /* primitives unsupported — drawing tools degrade, chart still works */
+   974→    }
+   975→
+   976→    chartRef.current = chart;
+   977→    candleSeriesRef.current = candleSeries;
+   978→    volSeriesRef.current = volSeries;
+   979→
+   980→    return () => {
+   981→      try {
+   982→        candleSeries.detachPrimitive(layer);
+   983→      } catch {
+   984→        /* already detached */
+   985→      }
+   986→      el.removeEventListener("pointerdown", onPointerDown);
+   987→      window.removeEventListener("pointerup", onPointerUp);
+   988→      chart.remove();
+   989→      chartRef.current = null;
+   990→      candleSeriesRef.current = null;
+   991→      volSeriesRef.current = null;
+   992→      layerRef.current = null;
+   993→    };
+   994→  }, []);
+   995→
+   996→  // Feed data whenever candles change.
+   997→  useEffect(() => {
+   998→    const chart = chartRef.current;
+   999→    const candleSeries = candleSeriesRef.current;
+  1000→    const volSeries = volSeriesRef.current;
+  1001→    if (!chart || !candleSeries || !volSeries) return;
+  1002→
+  1003→    if (candles.length === 0) {
+  1004→      candleSeries.setData([]);
+  1005→      volSeries.setData([]);
+  1006→      return;
+  1007→    }
+  1008→
+  1009→    const seen = new Set<number>();
+  1010→    const unique = candles.filter((c) => {
+  1011→      const t = Math.floor(c.time / 1000);
+  1012→      if (seen.has(t)) return false;
+  1013→      seen.add(t);
+  1014→      return true;
+  1015→    });
+  1016→
+  1017→    const price = unique[unique.length - 1].close;
+  1018→    const precision = price >= 100 ? 2 : price >= 1 ? 3 : 6;
+  1019→    const minMove = Number(Math.pow(10, -precision));
+  1020→    candleSeries.applyOptions({
+  1021→      priceFormat: { type: "price", precision, minMove },
+  1022→    });
+  1023→
+  1024→    const cData: CandlestickData<UTCTimestamp>[] = unique.map((c) => ({
+  1025→      time: Math.floor(c.time / 1000) as UTCTimestamp,
+  1026→      open: c.open,
+  1027→      high: c.high,
+  1028→      low: c.low,
+  1029→      close: c.close,
+  1030→    }));
+  1031→    const vData: HistogramData<UTCTimestamp>[] = unique.map((c) => ({
+  1032→      time: Math.floor(c.time / 1000) as UTCTimestamp,
+  1033→      value: c.volume,
+  1034→      color: c.close >= c.open ? `${UP_COLOR}55` : `${DOWN_COLOR}55`,
+  1035→    }));
+  1036→
+  1037→    candleSeries.setData(cData);
+  1038→    volSeries.setData(vData);
+  1039→
+  1040→    // Refresh frame context (bar geometry for coordinate conversions).
+  1041→    const firstBarTime = Math.floor(unique[0].time / 1000);
+  1042→    const barSec =
+  1043→      unique.length > 1
+  1044→        ? Math.max(
+  1045→            1,
+  1046→            Math.floor(unique[unique.length - 1].time / 1000) - Math.floor(unique[0].time / 1000),
+  1047→          ) /
+  1048→          (unique.length - 1)
+  1049→        : 3600;
+  1050→    frameRef.current = {
+  1051→      series: candleSeries,
+  1052→      ts: chart.timeScale(),
+  1053→      width: 0,
+  1054→      height: 0,
+  1055→      firstBarTime,
+  1056→      barSec,
+  1057→    };
+  1058→
+  1059→    // Keep the user's viewport on background refreshes — only fit on a
+  1060→    // symbol/timeframe switch.
+  1061→    const key = `${symbol}:${tf}`;
+  1062→    if (lastFitKeyRef.current !== key) {
+  1063→      lastFitKeyRef.current = key;
+  1064→      chart.timeScale().fitContent();
+  1065→    }
+  1066→    repaint();
+  1067→  }, [candles, symbol, tf, repaint]);
+  1068→
+  1069→  useEffect(() => {
+  1070→    if (!symbol) return;
+  1071→    const t = setTimeout(() => void load(tf), 0);
+  1072→    return () => clearTimeout(t);
+  1073→  }, [load, tf, symbol]);
+  1074→
+  1075→  const refresh = () => void load(tf);
+  1076→
+  1077→  // ---- drawings: load per symbol, autosave, sync to layer ----
+  1078→
+  1079→  useEffect(() => {
+  1080→    const t = setTimeout(() => {
+  1081→      const items = loadAllDrawings(symbol);
+  1082→      setDr(items);
+  1083→      historyRef.current = [];
+  1084→      redoRef.current = [];
+  1085→      setHistLen(0);
+  1086→      setRedoLen(0);
+  1087→      pendingPtsRef.current = [];
+  1088→      setPendingCount(0);
+  1089→      setSelectedId(null);
+  1090→      selectedRef.current = null;
+  1091→    }, 0);
+  1092→    return () => clearTimeout(t);
+  1093→  }, [symbol]);
+  1094→
+  1095→  // Debounced autosave (excluding transient measure drawings).
+  1096→  const autosaveNow = useCallback(() => {
+  1097→    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+  1098→    saveTimerRef.current = setTimeout(() => {
+  1099→      saveAllDrawings(userIdForDraw, drawingsRef.current);
+  1100→    }, 250);
+  1101→  }, [userIdForDraw]);
+  1102→
+  1103→  // autosaveRef (used by the pointerup listener) also rolls back the
+  1104→  // optimistic history snapshot when a drag never actually moved.
+  1105→  useEffect(() => {
+  1106→    autosaveRef.current = () => {
+  1107→      const drag = draggingRef.current;
+  1108→      if (drag && !drag.moved) {
+  1109→        historyRef.current.pop();
+  1110→        setHistLen(historyRef.current.length);
+  1111→        return;
+  1112→      }
+  1113→      autosaveNow();
+  1114→    };
+  1115→  });
+  1116→
+  1117→  // Sync the layer state + request a repaint after every render.
+  1118→  // (Field-level updates — the object identity must stay stable because the
+  1119→  // layer primitive holds a getter to it.)
+  1120→  useEffect(() => {
+  1121→    LIVE_STATE.drawings = drawingsRef.current;
+  1122→    LIVE_STATE.selectedId = selectedId;
+  1123→    LIVE_STATE.mode = tool;
+  1124→    LIVE_STATE.pending = pendingPtsRef.current;
+  1125→    repaint();
+  1126→  });
+  1127→
+  1128→  useEffect(() => {
+  1129→    curTfValue = tf;
+  1130→    repaint();
+  1131→  }, [tf, repaint]);
+  1132→
+  1133→  // ---- mutations (with history) ----
+  1134→
+  1135→  const pushHistory = useCallback(() => {
+  1136→    historyRef.current.push(JSON.parse(JSON.stringify(drawingsRef.current)) as Drawing[]);
+  1137→    if (historyRef.current.length > 60) historyRef.current.shift();
+  1138→    redoRef.current = [];
+  1139→    setHistLen(historyRef.current.length);
+  1140→    setRedoLen(0);
+  1141→  }, []);
+  1142→
+  1143→  const addDrawing = useCallback(
+  1144→    (d: Drawing) => {
+  1145→      pushHistory();
+  1146→      setDr([...drawingsRef.current, d]);
+  1147→      autosaveNow();
+  1148→    },
+  1149→    [pushHistory, autosaveNow, setDr],
+  1150→  );
+  1151→
+  1152→  const undo = useCallback(() => {
+  1153→    const prev = historyRef.current.pop();
+  1154→    if (!prev) return;
+  1155→    redoRef.current.push(JSON.parse(JSON.stringify(drawingsRef.current)) as Drawing[]);
+  1156→    setDr(prev);
+  1157→    setSelectedId(null);
+  1158→    selectedRef.current = null;
+  1159→    setHistLen(historyRef.current.length);
+  1160→    setRedoLen(redoRef.current.length);
+  1161→    autosaveNow();
+  1162→  }, [autosaveNow]);
+  1163→
+  1164→  const redo = useCallback(() => {
+  1165→    const next = redoRef.current.pop();
+  1166→    if (!next) return;
+  1167→    historyRef.current.push(JSON.parse(JSON.stringify(drawingsRef.current)) as Drawing[]);
+  1168→    setDr(next);
+  1169→    setHistLen(historyRef.current.length);
+  1170→    setRedoLen(redoRef.current.length);
+  1171→    autosaveNow();
+  1172→  }, [autosaveNow]);
+  1173→
+  1174→  const deleteSelected = useCallback(() => {
+  1175→    const id = selectedRef.current;
+  1176→    if (!id) return;
+  1177→    const d = drawingsRef.current.find((x) => x.id === id);
+  1178→    if (!d || d.locked) return;
+  1179→    pushHistory();
+  1180→    setDr(drawingsRef.current.filter((x) => x.id !== id));
+  1181→    setSelectedId(null);
+  1182→    selectedRef.current = null;
+  1183→    autosaveNow();
+  1184→  }, [pushHistory, autosaveNow, setDr]);
+  1185→
+  1186→  const toggleSelectedFlag = useCallback(
+  1187→    (flag: "locked" | "hidden") => {
+  1188→      const id = selectedRef.current;
+  1189→      if (!id) return;
+  1190→      pushHistory();
+  1191→      setDr(drawingsRef.current.map((x) => (x.id === id ? { ...x, [flag]: !x[flag] } : x)));
+  1192→      autosaveNow();
+  1193→    },
+  1194→    [pushHistory, autosaveNow, setDr],
+  1195→  );
+  1196→
+  1197→  const applyStyle = useCallback(
+  1198→    (patch: { color?: string; width?: number }) => {
+  1199→      if (selectedRef.current) {
+  1200→        pushHistory();
+  1201→        setDr(
+  1202→          drawingsRef.current.map((x) =>
+  1203→            x.id === selectedRef.current ? { ...x, ...patch } : x,
+  1204→          ),
+  1205→        );
+  1206→        autosaveNow();
+  1207→      }
+  1208→      setDefaults((prev) => ({ ...prev, ...patch }));
+  1209→    },
+  1210→    [pushHistory, autosaveNow, setDr],
+  1211→  );
+  1212→
+  1213→  const clearAllDrawings = () => {
+  1214→    pushHistory();
+  1215→    setDr(drawingsRef.current.filter((d) => d.type === "measure"));
+  1216→    setSelectedId(null);
+  1217→    selectedRef.current = null;
+  1218→    saveAllDrawings(userIdForDraw, []);
+  1219→  };
+  1220→
+  1221→  const revealHidden = () => {
+  1222→    pushHistory();
+  1223→    setDr(drawingsRef.current.map((d) => ({ ...d, hidden: false })));
+  1224→    autosaveNow();
+  1225→  };
+  1226→
+  1227→  // ---- templates ----
+  1228→
+  1229→  const refreshTemplates = useCallback(() => {
+  1230→    const names: string[] = [];
+  1231→    for (let i = 0; i < window.localStorage.length; i++) {
+  1232→      const k = window.localStorage.key(i);
+  1233→      if (k?.startsWith("mp-drawtpl-")) names.push(k.slice("mp-drawtpl-".length));
+  1234→    }
+  1235→    setTemplates(names.sort());
+  1236→  }, []);
+  1237→
+  1238→  useEffect(() => {
+  1239→    const t = setTimeout(refreshTemplates, 0);
+  1240→    return () => clearTimeout(t);
+  1241→  }, [refreshTemplates]);
+  1242→
+  1243→  const saveTemplate = () => {
+  1244→    const name = window.prompt("Template name:");
+  1245→    if (!name?.trim()) return;
+  1246→    const items = drawingsRef.current.filter((d) => d.type !== "measure");
+  1247→    try {
+  1248→      window.localStorage.setItem(
+  1249→        `mp-drawtpl-${name.trim()}`,
+  1250→        JSON.stringify({ items: items.map((d) => ({ ...d, tf })) }),
+  1251→      );
+  1252→      refreshTemplates();
+  1253→      setMeasureInfo(`Template "${name.trim()}" saved.`);
+  1254→      setTimeout(() => setMeasureInfo(null), 3000);
+  1255→    } catch {
+  1256→      setMeasureInfo("Could not save the template (storage full?)");
+  1257→      setTimeout(() => setMeasureInfo(null), 3000);
+  1258→    }
+  1259→  };
+  1260→
+  1261→  const applyTemplate = (name: string) => {
+  1262→    if (!name) return;
+  1263→    try {
+  1264→      const raw = window.localStorage.getItem(`mp-drawtpl-${name}`);
+  1265→      if (!raw) return;
+  1266→      const parsed = JSON.parse(raw) as { items?: unknown };
+  1267→      const items = sanitize(parsed?.items);
+  1268→      pushHistory();
+  1269→      setDr(items);
+  1270→      saveAllDrawings(userIdForDraw, items);
+  1271→      setMeasureInfo(`Template "${name}" applied (${items.length} drawings).`);
+  1272→      setTimeout(() => setMeasureInfo(null), 3000);
+  1273→    } catch {
+  1274→      setMeasureInfo("Could not apply that template.");
+  1275→      setTimeout(() => setMeasureInfo(null), 3000);
+  1276→    }
+  1277→  };
+  1278→
+  1279→  // ---- keyboard shortcuts ----
+  1280→  useEffect(() => {
+  1281→    const onKey = (e: KeyboardEvent) => {
+  1282→      const target = e.target as HTMLElement | null;
+  1283→      const typing =
+  1284→        target &&
+  1285→        (target.tagName === "INPUT" ||
+  1286→          target.tagName === "TEXTAREA" ||
+  1287→          target.isContentEditable);
+  1288→      if (e.key === "Escape" && !typing) {
+  1289→        toolRef.current = "cursor";
+  1290→        setTool("cursor");
+  1291→        pendingPtsRef.current = [];
+  1292→        setPendingCount(0);
+  1293→        setSelectedId(null);
+  1294→        selectedRef.current = null;
+  1295→        repaint();
+  1296→        return;
+  1297→      }
+  1298→      if (typing) return;
+  1299→      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+  1300→        e.preventDefault();
+  1301→        undo();
+  1302→      } else if (
+  1303→        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") ||
+  1304→        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")
+  1305→      ) {
+  1306→        e.preventDefault();
+  1307→        redo();
+  1308→      } else if (e.key === "Delete" || e.key === "Backspace") {
+  1309→        if (selectedRef.current) {
+  1310→          e.preventDefault();
+  1311→          deleteSelected();
+  1312→        }
+  1313→      } else if (e.key.toLowerCase() === "l" && selectedRef.current) {
+  1314→        toggleSelectedFlag("locked");
+  1315→      } else if (e.key.toLowerCase() === "h" && selectedRef.current) {
+  1316→        toggleSelectedFlag("hidden");
+  1317→      }
+  1318→    };
+  1319→    window.addEventListener("keydown", onKey);
+  1320→    return () => window.removeEventListener("keydown", onKey);
+  1321→  }, [undo, redo, deleteSelected, toggleSelectedFlag, repaint]);
+  1322→
+  1323→  // ---- hit-testing ----
+  1324→  function hitTest(
+  1325→    x: number,
+  1326→    y: number,
+  1327→    f: FrameCtx,
+  1328→    list: Drawing[],
+  1329→  ): { id: string; handleIdx: number | null } | null {
+  1330→    const curRank = TF_RANK[tf];
+  1331→    for (let i = list.length - 1; i >= 0; i--) {
+  1332→      const d = list[i];
+  1333→      if (d.hidden || d.type === "measure" || TF_RANK[d.tf] < curRank) continue;
+  1334→      const pts = d.points.map((p) => toPx(p, f));
+  1335→      if (pts.some((p) => p.x == null || p.y == null)) continue;
+  1336→      // handles first
+  1337→      for (let h = 0; h < pts.length; h++) {
+  1338→        const p = pts[h] as { x: number; y: number };
+  1339→        if (Math.hypot(x - p.x, y - p.y) <= 8) return { id: d.id, handleIdx: h };
+  1340→      }
+  1341→      switch (d.type) {
+  1342→        case "hline": {
+  1343→          if (Math.abs(y - (pts[0].y as number)) <= 6) return { id: d.id, handleIdx: null };
+  1344→          break;
+  1345→        }
+  1346→        case "vline": {
+  1347→          if (Math.abs(x - (pts[0].x as number)) <= 6) return { id: d.id, handleIdx: null };
+  1348→          break;
+  1349→        }
+  1350→        case "trend": {
+  1351→          if (
+  1352→            distToSegment(
+  1353→              x,
+  1354→              y,
+  1355→              pts[0].x as number,
+  1356→              pts[0].y as number,
+  1357→              pts[1].x as number,
+  1358→              pts[1].y as number,
+  1359→            ) <= 6
+  1360→          )
+  1361→            return { id: d.id, handleIdx: null };
+  1362→          break;
+  1363→        }
+  1364→        case "ray": {
+  1365→          const a = pts[0] as { x: number; y: number };
+  1366→          const b = pts[1] as { x: number; y: number };
+  1367→          const dx = b.x - a.x;
+  1368→          const dy = b.y - a.y;
+  1369→          let tMax = Infinity;
+  1370→          if (dx !== 0) tMax = Math.min(tMax, (dx > 0 ? (f.width || 2000) - a.x : 0 - a.x) / dx);
+  1371→          if (dy !== 0) tMax = Math.min(tMax, (dy > 0 ? (f.height || 600) - a.y : 0 - a.y) / dy);
+  1372→          if (
+  1373→            distToSegment(x, y, a.x, a.y, a.x + dx * tMax, a.y + dy * tMax) <= 6
+  1374→          )
+  1375→            return { id: d.id, handleIdx: null };
+  1376→          break;
+  1377→        }
+  1378→        case "rect": {
+  1379→          const a = pts[0] as { x: number; y: number };
+  1380→          const b = pts[1] as { x: number; y: number };
+  1381→          const x0 = Math.min(a.x, b.x);
+  1382→          const x1 = Math.max(a.x, b.x);
+  1383→          const y0 = Math.min(a.y, b.y);
+  1384→          const y1 = Math.max(a.y, b.y);
+  1385→          if (x >= x0 - 3 && x <= x1 + 3 && y >= y0 - 3 && y <= y1 + 3)
+  1386→            return { id: d.id, handleIdx: null };
+  1387→          break;
+  1388→        }
+  1389→        case "channel": {
+  1390→          if (pts.length < 3) break;
+  1391→          const a = pts[0] as { x: number; y: number };
+  1392→          const b = pts[1] as { x: number; y: number };
+  1393→          const c = pts[2] as { x: number; y: number };
+  1394→          const dx = b.x - a.x;
+  1395→          const dy = b.y - a.y;
+  1396→          const len2 = dx * dx + dy * dy || 1;
+  1397→          const t = ((c.x - a.x) * dx + (c.y - a.y) * dy) / len2;
+  1398→          const ox = c.x - (a.x + t * dx);
+  1399→          const oy = c.y - (a.y + t * dy);
+  1400→          if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= 6) return { id: d.id, handleIdx: null };
+  1401→          if (distToSegment(x, y, a.x + ox, a.y + oy, b.x + ox, b.y + oy) <= 6)
+  1402→            return { id: d.id, handleIdx: null };
+  1403→          break;
+  1404→        }
+  1405→        case "fib":
+  1406→        case "fibext": {
+  1407→          const p0 = d.points[0].price;
+  1408→          const p1 = d.points[1].price;
+  1409→          const levels = d.type === "fib" ? FIB_LEVELS : FIBEXT_LEVELS;
+  1410→          const xMin = Math.min(pts[0].x as number, pts[1].x as number);
+  1411→          const xMax =
+  1412→            d.type === "fib"
+  1413→              ? Math.max(pts[0].x as number, pts[1].x as number)
+  1414→              : Math.max(pts[0].x as number, pts[1].x as number) +
+  1415→                Math.abs((pts[1].x as number) - (pts[0].x as number));
+  1416→          if (x < xMin - 6 || x > xMax + 6) break;
+  1417→          for (const L of levels) {
+  1418→            const price = d.type === "fib" ? p0 + (p1 - p0) * L : p1 + (p1 - p0) * L;
+  1419→            const ly = f.series.priceToCoordinate(price);
+  1420→            if (ly != null && Math.abs(y - ly) <= 5) return { id: d.id, handleIdx: null };
+  1421→          }
+  1422→          break;
+  1423→        }
+  1424→        case "text": {
+  1425→          const p = pts[0] as { x: number; y: number };
+  1426→          if (x >= p.x && x <= p.x + 80 && y >= p.y - 10 && y <= p.y + 8)
+  1427→            return { id: d.id, handleIdx: null };
+  1428→          break;
+  1429→        }
+  1430→        case "long":
+  1431→        case "short": {
+  1432→          const entry = d.points[0].price;
+  1433→          const yE = f.series.priceToCoordinate(entry);
+  1434→          if (yE != null && Math.abs(y - yE) <= 6) return { id: d.id, handleIdx: null };
+  1435→          break;
+  1436→        }
+  1437→      }
+  1438→    }
+  1439→    return null;
+  1440→  }
+  1441→
+  1442→  // ---- Real click + pointerdown logic, re-assigned every render so the
+  1443→  // one-time chart subscriptions always see fresh state (no stale closures).
+  1444→  useEffect(() => {
+  1445→    clickHandlerRef.current = (param: MouseEventParams) => {
+  1446→      const f = frameRef.current;
+  1447→      if (!f || !param.point) return;
+  1448→      const mode = toolRef.current;
+  1449→      if (mode === "cursor") {
+  1450→        // Selection / deselection
+  1451→        const hit = hitTest(param.point.x, param.point.y, f, LIVE_STATE.drawings);
+  1452→        if (hit) {
+  1453→          const d = LIVE_STATE.drawings.find((x) => x.id === hit.id);
+  1454→          if (d?.locked) {
+  1455→            setSelectedId(null);
+  1456→            selectedRef.current = null;
+  1457→          } else {
+  1458→            setSelectedId(hit.id);
+  1459→            selectedRef.current = hit.id;
+  1460→            setDefaults({ color: d?.color ?? PALETTE[0], width: d?.width ?? 1 });
+  1461→          }
+  1462→        } else {
+  1463→          setSelectedId(null);
+  1464→          selectedRef.current = null;
+  1465→        }
+  1466→        repaint();
+  1467→        return;
+  1468→      }
+  1469→      const pt = capturePoint(param.point.x, param.point.y, f);
+  1470→      if (!pt) return;
+  1471→      const need = TOOL_POINTS[mode];
+  1472→      const pending = pendingPtsRef.current;
+  1473→      if (pending.length === 0) {
+  1474→        pendingPtsRef.current = [pt];
+  1475→        setPendingCount(1);
+  1476→        repaint();
+  1477→        return;
+  1478→      }
+  1479→      pendingPtsRef.current = [...pending, pt];
+  1480→      if (pendingPtsRef.current.length < need) {
+  1481→        setPendingCount(pendingPtsRef.current.length);
+  1482→        repaint();
+  1483→        return;
+  1484→      }
+  1485→      // Commit the drawing
+  1486→      const points = pendingPtsRef.current;
+  1487→      pendingPtsRef.current = [];
+  1488→      setPendingCount(0);
+  1489→      if (mode === "text") {
+  1490→        const t = window.prompt("Note text:");
+  1491→        if (t == null) return;
+  1492→        addDrawing({
+  1493→          id: newDrawId(),
+  1494→          type: "text",
+  1495→          tf,
+  1496→          points,
+  1497→          color: defaults.color,
+  1498→          width: defaults.width,
+  1499→          text: t.trim() || "Note",
+  1500→        });
+  1501→      } else if (mode === "measure") {
+  1502→        const p0 = points[0].price;
+  1503→        const p1 = points[1].price;
+  1504→        const pct = ((p1 - p0) / p0) * 100;
+  1505→        const bars = Math.round(Math.abs(points[1].time - points[0].time) / (f.barSec || 1));
+  1506→        setMeasureInfo(
+  1507→          `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}% · ${fmtPrice(Math.abs(p1 - p0))} · ${bars} bars`,
+  1508→        );
+  1509→        setTimeout(() => setMeasureInfo(null), 5000);
+  1510→        // transient — shown once, never persisted
+  1511→        repaint();
+  1512→        setTool("cursor");
+  1513→        toolRef.current = "cursor";
+  1514→        return;
+  1515→      } else {
+  1516→        addDrawing({
+  1517→          id: newDrawId(),
+  1518→          type: mode,
+  1519→          tf,
+  1520→          points,
+  1521→          color:
+  1522→            mode === "long" || mode === "short" ? TOOL_DEFAULT_COLOR[mode] : defaults.color,
+  1523→          width: defaults.width,
+  1524→        });
+  1525→      }
+  1526→      setTool("cursor");
+  1527→      toolRef.current = "cursor";
+  1528→    };
+  1529→
+  1530→    pointerDownRef.current = (e: PointerEvent) => {
+  1531→      const el = containerRef.current;
+  1532→      const f = frameRef.current;
+  1533→      if (!el || !f || toolRef.current !== "cursor") return;
+  1534→      const rect = el.getBoundingClientRect();
+  1535→      const x = e.clientX - rect.left;
+  1536→      const y = e.clientY - rect.top;
+  1537→      const hit = hitTest(x, y, f, LIVE_STATE.drawings);
+  1538→      if (!hit) return;
+  1539→      const d = LIVE_STATE.drawings.find((z) => z.id === hit.id);
+  1540→      if (!d || d.locked) return;
+  1541→      const startPt = capturePoint(x, y, f);
+  1542→      if (!startPt) return;
+  1543→      draggingRef.current = {
+  1544→        id: d.id,
+  1545→        handleIdx: hit.handleIdx,
+  1546→        orig: JSON.parse(JSON.stringify(d)) as Drawing,
+  1547→        moved: false,
+  1548→        start: startPt,
+  1549→      };
+  1550→      historyRef.current.push(
+  1551→        JSON.parse(JSON.stringify(LIVE_STATE.drawings)) as Drawing[],
+  1552→      );
+  1553→      setHistLen(historyRef.current.length);
+  1554→      redoRef.current = [];
+  1555→      setRedoLen(0);
+  1556→    };
+  1557→  });
+  1558→
+  1559→  const setToolSafe = (t: ToolType) => {
+  1560→    toolRef.current = t;
+  1561→    pendingPtsRef.current = [];
+  1562→    setPendingCount(0);
+  1563→    setTool(t);
+  1564→    if (t !== "cursor") {
+  1565→      setSelectedId(null);
+  1566→      selectedRef.current = null;
+  1567→    }
+  1568→    repaint();
+  1569→  };
+  1570→
+  1571→  const selected = selectedId ? drawings.find((d) => d.id === selectedId) ?? null : null;
+  1572→  const hiddenCount = drawings.filter((d) => d.hidden).length;
+  1573→  const visibleCount = drawings.filter((d) => !d.hidden && d.type !== "measure").length;
+  1574→
+  1575→  // Legend: hovered candle, else the latest one.
+  1576→  const last = candles.length > 0 ? candles[candles.length - 1] : null;
+  1577→  const info: HoverInfo | null =
+  1578→    hover ??
+  1579→    (last
+  1580→      ? {
+  1581→          o: last.open,
+  1582→          h: last.high,
+  1583→          l: last.low,
+  1584→          c: last.close,
+  1585→          v: last.volume,
+  1586→          time: last.time,
+  1587→        }
+  1588→      : null);
+  1589→  const up = info ? info.c >= info.o : true;
+  1590→
+  1591→  const TOOLS: { key: ToolType; label: string; icon: React.ReactNode }[] = [
+  1592→    { key: "cursor", label: "Select / move", icon: <MousePointer2 className="size-3.5" /> },
+  1593→    { key: "hline", label: "Horizontal line", icon: <Minus className="size-3.5" /> },
+  1594→    { key: "vline", label: "Vertical line", icon: <MoveVertical className="size-3.5" /> },
+  1595→    { key: "trend", label: "Trendline", icon: <TrendingUp className="size-3.5" /> },
+  1596→    { key: "ray", label: "Ray", icon: <MoveUpRight className="size-3.5" /> },
+  1597→    { key: "rect", label: "Rectangle / price zone", icon: <Square className="size-3.5" /> },
+  1598→    { key: "channel", label: "Parallel channel", icon: <SlidersHorizontal className="size-3.5" /> },
+  1599→    { key: "fib", label: "Fibonacci retracement", icon: <Pencil className="size-3.5" /> },
+  1600→    { key: "fibext", label: "Fibonacci extension", icon: <Pencil className="size-3.5" /> },
+  1601→    { key: "text", label: "Text note", icon: <TypeIcon className="size-3.5" /> },
+  1602→    { key: "measure", label: "Measure", icon: <Ruler className="size-3.5" /> },
+  1603→    { key: "long", label: "Long position", icon: <ArrowUpRight className="size-3.5" /> },
+  1604→    { key: "short", label: "Short position", icon: <ArrowDownRight className="size-3.5" /> },
+  1605→  ];
+  1606→
+  1607→  return (
+  1608→    <div className="rounded-lg border border-border bg-card">
+  1609→      {/* Toolbar */}
+  1610→      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+  1611→        <div className="flex items-center gap-2">
+  1612→          <CandlestickChart className="size-4 text-muted-foreground" aria-hidden="true" />
+  1613→          <span className="text-sm font-semibold">{symbol}/USDT Chart</span>
+  1614→          {source && (
+  1615→            <span className="hidden rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
+  1616→              {source}
+  1617→            </span>
+  1618→          )}
+  1619→        </div>
+  1620→        <div className="flex flex-wrap items-center gap-2">
+  1621→          <div className="flex items-center gap-1 rounded-md border border-border bg-background p-0.5">
+  1622→            {TFS.map((t) => (
+  1623→              <button
+  1624→                key={t}
+  1625→                type="button"
+  1626→                onClick={() => {
+  1627→                  setTf(t);
+  1628→                  setHover(null);
+  1629→                }}
+  1630→                aria-pressed={tf === t}
+  1631→                className={cn(
+  1632→                  "rounded px-2 py-1 text-xs font-medium transition-colors",
+  1633→                  tf === t
+  1634→                    ? "bg-primary text-primary-foreground"
+  1635→                    : "text-muted-foreground hover:text-foreground",
+  1636→                )}
+  1637→              >
+  1638→                {TF_LABEL[t]}
+  1639→              </button>
+  1640→            ))}
+  1641→          </div>
+  1642→
+  1643→          <Button
+  1644→            variant="outline"
+  1645→            size="icon"
+  1646→            className="size-8"
+  1647→            onClick={refresh}
+  1648→            disabled={loading}
+  1649→            aria-label="Refresh chart"
+  1650→          >
+  1651→            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
+  1652→          </Button>
+  1653→        </div>
+  1654→      </div>
+  1655→
+  1656→      {/* Drawing toolbar */}
+  1657→      <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-background/40 px-3 py-2">
+  1658→        {TOOLS.map((t) => (
+  1659→          <button
+  1660→            key={t.key}
+  1661→            type="button"
+  1662→            onClick={() => setToolSafe(t.key)}
+  1663→            aria-pressed={tool === t.key}
+  1664→            title={t.label}
+  1665→            aria-label={t.label}
+  1666→            className={cn(
+  1667→              "flex h-8 min-w-8 items-center justify-center gap-1 rounded px-2 text-xs font-medium transition-colors",
+  1668→              tool === t.key
+  1669→                ? "bg-primary text-primary-foreground"
+  1670→                : "text-muted-foreground hover:bg-accent hover:text-foreground",
+  1671→            )}
+  1672→          >
+  1673→            {t.icon}
+  1674→            {t.key !== "cursor" && t.key !== "measure" && (
+  1675→              <span className="hidden lg:inline">{t.label.split(" ")[0]}</span>
+  1676→            )}
+  1677→          </button>
+  1678→        ))}
+  1679→
+  1680→        <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+  1681→
+  1682→        {/* Undo / redo */}
+  1683→        <button
+  1684→          type="button"
+  1685→          onClick={undo}
+  1686→          disabled={histLen === 0}
+  1687→          title="Undo (Ctrl+Z)"
+  1688→          aria-label="Undo"
+  1689→          className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+  1690→        >
+  1691→          <Undo2 className="size-3.5" aria-hidden="true" />
+  1692→        </button>
+  1693→        <button
+  1694→          type="button"
+  1695→          onClick={redo}
+  1696→          disabled={redoLen === 0}
+  1697→          title="Redo (Ctrl+Y)"
+  1698→          aria-label="Redo"
+  1699→          className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+  1700→        >
+  1701→          <Redo2 className="size-3.5" aria-hidden="true" />
+  1702→        </button>
+  1703→
+  1704→        {/* Style: color + width (applies to the selection or the next drawing) */}
+  1705→        <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+  1706→        {PALETTE.map((c) => (
+  1707→          <button
+  1708→            key={c}
+  1709→            type="button"
+  1710→            onClick={() => applyStyle({ color: c })}
+  1711→            aria-label={`Set color ${c}`}
+  1712→            title={selected ? "Color of the selected drawing" : "Color for new drawings"}
+  1713→            className={cn(
+  1714→              "size-5 rounded-full border-2 transition-transform",
+  1715→              defaults.color === c ? "scale-110 border-foreground" : "border-transparent",
+  1716→            )}
+  1717→            style={{ backgroundColor: c }}
+  1718→          />
+  1719→        ))}
+  1720→        {[1, 2, 3].map((w) => (
+  1721→          <button
+  1722→            key={w}
+  1723→            type="button"
+  1724→            onClick={() => applyStyle({ width: w })}
+  1725→            aria-label={`Line width ${w}`}
+  1726→            title="Line width"
+  1727→            className={cn(
+  1728→              "flex h-8 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+  1729→              defaults.width === w && "bg-accent text-foreground",
+  1730→            )}
+  1731→          >
+  1732→            <span
+  1733→              className="block rounded-full bg-current"
+  1734→              style={{ height: w + 1, width: w * 4 + 4 }}
+  1735→            />
+  1736→          </button>
+  1737→        ))}
+  1738→
+  1739→        {/* Selection actions */}
+  1740→        {selected && (
+  1741→          <>
+  1742→            <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+  1743→            <button
+  1744→              type="button"
+  1745→              onClick={() => toggleSelectedFlag("locked")}
+  1746→              title="Lock/unlock (L)"
+  1747→              aria-label="Toggle lock"
+  1748→              className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+  1749→            >
+  1750→              {selected.locked ? (
+  1751→                <Lock className="size-3.5 text-amber-400" aria-hidden="true" />
+  1752→              ) : (
+  1753→                <LockOpen className="size-3.5" aria-hidden="true" />
+  1754→              )}
+  1755→            </button>
+  1756→            <button
+  1757→              type="button"
+  1758→              onClick={() => toggleSelectedFlag("hidden")}
+  1759→              title="Hide (H) — reveal all with the eye button"
+  1760→              aria-label="Toggle hide"
+  1761→              className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+  1762→            >
+  1763→              <EyeOff className="size-3.5" aria-hidden="true" />
+  1764→            </button>
+  1765→            <button
+  1766→              type="button"
+  1767→              onClick={deleteSelected}
+  1768→              title="Delete (Del)"
+  1769→              aria-label="Delete selected drawing"
+  1770→              className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-short"
+  1771→            >
+  1772→              <Trash2 className="size-3.5" aria-hidden="true" />
+  1773→            </button>
+  1774→          </>
+  1775→        )}
+  1776→
+  1777→        {hiddenCount > 0 && (
+  1778→          <button
+  1779→            type="button"
+  1780→            onClick={revealHidden}
+  1781→            title={`${hiddenCount} hidden drawing(s) — reveal all`}
+  1782→            className="flex h-8 items-center justify-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+  1783→          >
+  1784→            <Eye className="size-3.5" aria-hidden="true" />
+  1785→            {hiddenCount}
+  1786→          </button>
+  1787→        )}
+  1788→
+  1789→        <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+  1790→
+  1791→        {/* Templates */}
+  1792→        <button
+  1793→          type="button"
+  1794→          onClick={saveTemplate}
+  1795→          disabled={visibleCount === 0}
+  1796→          title="Save the current drawings as a template"
+  1797→          aria-label="Save drawing template"
+  1798→          className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+  1799→        >
+  1800→          <Save className="size-3.5" aria-hidden="true" />
+  1801→        </button>
+  1802→        <select
+  1803→          value=""
+  1804→          onChange={(e) => applyTemplate(e.target.value)}
+  1805→          aria-label="Apply drawing template"
+  1806→          title="Apply a saved template to this chart"
+  1807→          className="h-8 rounded-md border border-border bg-background px-1.5 text-xs text-muted-foreground"
+  1808→        >
+  1809→          <option value="">Templates…</option>
+  1810→          {templates.map((t) => (
+  1811→            <option key={t} value={t}>
+  1812→              {t}
+  1813→            </option>
+  1814→          ))}
+  1815→        </select>
+  1816→
+  1817→        <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+  1818→        <button
+  1819→          type="button"
+  1820→          onClick={clearAllDrawings}
+  1821→          disabled={visibleCount === 0}
+  1822→          title="Clear all drawings on this symbol"
+  1823→          aria-label="Clear drawings"
+  1824→          className="flex h-8 items-center justify-center gap-1 rounded px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+  1825→        >
+  1826→          <Eraser className="size-3.5" aria-hidden="true" />
+  1827→          Clear
+  1828→        </button>
+  1829→      </div>
+  1830→
+  1831→      {/* Drawing hint */}
+  1832→      {(tool !== "cursor" || pendingCount > 0 || selected || measureInfo) && (
+  1833→        <div className="flex items-center gap-1.5 border-b border-border bg-background/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+  1834→          {measureInfo ? (
+  1835→            <span className="font-mono text-foreground">{measureInfo}</span>
+  1836→          ) : tool !== "cursor" ? (
+  1837→            <>
+  1838→              <Pencil className="size-3" aria-hidden="true" />
+  1839→              {TOOL_HINT[tool]}
+  1840→              {pendingCount > 0 && ` (${pendingCount}/${TOOL_POINTS[tool as Exclude<ToolType, "cursor">]})`}
+  1841→              {" — Esc to cancel"}
+  1842→            </>
+  1843→          ) : selected ? (
+  1844→            <>
+  1845→              <Move className="size-3" aria-hidden="true" />
+  1846→              Selected — drag to move (or drag a handle), Del to delete, L lock, H hide
+  1847→            </>
+  1848→          ) : null}
+  1849→        </div>
+  1850→      )}
+  1851→
+  1852→      {/* OHLC legend */}
+  1853→      {info && !loading && !error && (
+  1854→        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pt-2 font-mono text-[11px] text-muted-foreground">
+  1855→          <span className="text-foreground">{fmtTime(info.time)}</span>
+  1856→          <span>
+  1857→            O <span className={cn(up ? "text-long" : "text-short")}>{fmtPrice(info.o)}</span>
+  1858→          </span>
+  1859→          <span>
+  1860→            H <span className={cn(up ? "text-long" : "text-short")}>{fmtPrice(info.h)}</span>
+  1861→          </span>
+  1862→          <span>
+  1863→            L <span className={cn(up ? "text-long" : "text-short")}>{fmtPrice(info.l)}</span>
+  1864→          </span>
+  1865→          <span>
+  1866→            C <span className={cn(up ? "text-long" : "text-short")}>{fmtPrice(info.c)}</span>
+  1867→          </span>
+  1868→          <span>Vol {fmtVol(info.v)}</span>
+  1869→        </div>
+  1870→      )}
+  1871→
+  1872→      {/* Chart body */}
+  1873→      <div className="relative h-[420px] w-full px-1 pb-1">
+  1874→        <div
+  1875→          ref={containerRef}
+  1876→          className={cn("h-full w-full", (loading || error || candles.length === 0) && "invisible")}
+  1877→        />
+  1878→        {loading && <Skeleton className="absolute inset-2 rounded-md" />}
+  1879→        {!loading && error && (
+  1880→          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
+  1881→            <CandlestickChart className="size-8 text-muted-foreground/50" aria-hidden="true" />
+  1882→            <p className="text-sm font-medium text-muted-foreground">Chart data unavailable</p>
+  1883→            <p className="max-w-sm text-xs text-muted-foreground/80">{error}</p>
+  1884→            <Button variant="outline" size="sm" onClick={refresh} className="mt-1">
+  1885→              <RefreshCw className="size-3.5" aria-hidden="true" />
+  1886→              Retry
+  1887→            </Button>
+  1888→          </div>
+  1889→        )}
+  1890→        {!loading && !error && candles.length === 0 && (
+  1891→          <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
+  1892→            No candle data for {symbol}/USDT
+  1893→          </div>
+  1894→        )}
+  1895→      </div>
+  1896→    </div>
+  1897→  );
+  1898→}
+  1899→

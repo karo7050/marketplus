@@ -1,0 +1,562 @@
+     1→"""
+     2→ماژول محاسبه نقطه ورود، استاپ لاس و هدف سود (Swing)
+     3→Entry & Exit Calculator - Swing Style v2
+     4→
+     5→معماری:
+     6→- روند از 1d و 4h (جهت بازار)
+     7→- ساختار از 1h (سطوح حمایت/مقاومت)
+     8→- ورود از 15m (نقطه دقیق)
+     9→
+    10→ویژگی‌ها:
+    11→- پرهیز از ورود نزدیک دیوار فروش (برای لانگ) یا دیوار خرید (برای شورت)
+    12→- هر استاپ لاس دلیل مشخص دارد
+    13→- هر تی‌پی دلیل مشخص دارد
+    14→- Swing highs/lows از چند تایم فریم
+    15→"""
+    16→import numpy as np
+    17→from typing import Dict, List
+    18→import config
+    19→
+    20→
+    21→class EntryExitCalculator:
+    22→    """محاسبه Swing Setup با دلایل کامل"""
+    23→
+    24→    # ============ تشخیص swing points از DataFrame ============
+    25→    @staticmethod
+    26→    def _find_swing_levels(df, lookback=50, window=3):
+    27→        """
+    28→        یافتن swing highs و lows
+    29→        window: تعداد کندل‌های هر طرف برای تایید swing
+    30→        """
+    31→        if df is None or len(df) < lookback:
+    32→            return {'highs': [], 'lows': []}
+    33→
+    34→        recent = df.tail(lookback)
+    35→        highs_data = recent['high'].values
+    36→        lows_data = recent['low'].values
+    37→        closes = recent['close'].values
+    38→        timestamps = recent.index
+    39→
+    40→        swing_highs = []
+    41→        swing_lows = []
+    42→
+    43→        for i in range(window, len(highs_data) - window):
+    44→            # Swing High: این کندل بالاترین در پنجره است
+    45→            if highs_data[i] == max(highs_data[i - window:i + window + 1]):
+    46→                swing_highs.append({
+    47→                    'price': float(highs_data[i]),
+    48→                    'index': i,
+    49→                    'time': str(timestamps[i]),
+    50→                    'candles_ago': len(highs_data) - i,
+    51→                })
+    52→            # Swing Low
+    53→            if lows_data[i] == min(lows_data[i - window:i + window + 1]):
+    54→                swing_lows.append({
+    55→                    'price': float(lows_data[i]),
+    56→                    'index': i,
+    57→                    'time': str(timestamps[i]),
+    58→                    'candles_ago': len(lows_data) - i,
+    59→                })
+    60→
+    61→        return {'highs': swing_highs, 'lows': swing_lows}
+    62→
+    63→    # ============ تشخیص نزدیکی به دیوار ============
+    64→    @staticmethod
+    65→    def _check_wall_proximity(current_price, order_book, is_long=True):
+    66→        """
+    67→        بررسی نزدیکی قیمت به دیوار خرید/فروش
+    68→        برمی‌گرداند: نزدیک است؟ کدام دیوار؟ فاصله چند درصد؟
+    69→        """
+    70→        if not order_book:
+    71→            return {'near_wall': False}
+    72→
+    73→        bid_walls = order_book.get('bid_walls', [])
+    74→        ask_walls = order_book.get('ask_walls', [])
+    75→
+    76→        # برای لانگ: نگران دیوار فروش (resistance) در بالا هستیم
+    77→        # برای شورت: نگران دیوار خرید (support) در پایین هستیم
+    78→
+    79→        nearest_ask_wall = float(ask_walls['price'].min()) if len(ask_walls) else None
+    80→        nearest_bid_wall = float(bid_walls['price'].max()) if len(bid_walls) else None
+    81→
+    82→        result = {'near_wall': False, 'wall_type': '', 'wall_price': 0, 'wall_distance_pct': 0}
+    83→
+    84→        if is_long and nearest_ask_wall:
+    85→            dist = (nearest_ask_wall - current_price) / current_price * 100
+    86→            if 0 < dist < 1.5:  # دیوار فروش در فاصله کمتر از 1.5%
+    87→                result = {
+    88→                    'near_wall': True,
+    89→                    'wall_type': 'sell_wall_above',
+    90→                    'wall_price': nearest_ask_wall,
+    91→                    'wall_distance_pct': dist,
+    92→                    'advice': f'نزدیک دیوار فروش ({dist:.1f}% بالاتر) - ورود بعد از شکست دیوار توصیه می‌شود'
+    93→                }
+    94→        elif not is_long and nearest_bid_wall:
+    95→            dist = (current_price - nearest_bid_wall) / current_price * 100
+    96→            if 0 < dist < 1.5:
+    97→                result = {
+    98→                    'near_wall': True,
+    99→                    'wall_type': 'buy_wall_below',
+   100→                    'wall_price': nearest_bid_wall,
+   101→                    'wall_distance_pct': dist,
+   102→                    'advice': f'نزدیک دیوار خرید ({dist:.1f}% پایین‌تر) - ورود بعد از شکست دیوار توصیه می‌شود'
+   103→                }
+   104→
+   105→        return result
+   106→
+   107→    # ============ محاسبه SETUP لانگ ============
+   108→    @staticmethod
+   109→    def calculate_long_setup(analysis: Dict, order_book: Dict = None) -> Dict:
+   110→        """
+   111→        Swing Long Setup:
+   112→        - روند از 1d/4h
+   113→        - سطوح از 1h/4h
+   114→        - ورود از 15m
+   115→        - پرهیز از دیوار فروش
+   116→        - هر استاپ و تی‌پی دلیل دارد
+   117→        """
+   118→        tf_15m = analysis.get('15m', {})
+   119→        tf_1h = analysis.get('1h', {})
+   120→        tf_4h = analysis.get('4h', {})
+   121→        tf_1d = analysis.get('1d', {})
+   122→
+   123→        if not tf_15m or not tf_1h:
+   124→            return {}
+   125→
+   126→        state_15m = tf_15m.get('state', {})
+   127→        state_1h = tf_1h.get('state', {})
+   128→        state_4h = tf_4h.get('state', {}) if tf_4h else {}
+   129→        state_1d = tf_1d.get('state', {}) if tf_1d else {}
+   130→
+   131→        current_price = state_15m.get('close', 0)
+   132→        atr_1h = state_1h.get('atr', current_price * 0.03)
+   133→        atr_4h = state_4h.get('atr', atr_1h * 1.5) if state_4h else atr_1h * 1.5
+   134→        atr_1d = state_1d.get('atr', atr_4h * 1.5) if state_1d else atr_4h * 1.5
+   135→
+   136→        # ============ یافتن سطوح از چند تایم فریم ============
+   137→        df_1h = tf_1h.get('dataframe')
+   138→        df_4h = tf_4h.get('dataframe') if tf_4h else None
+   139→        df_1d = tf_1d.get('dataframe') if tf_1d else None
+   140→
+   141→        # Swing levels از 1h (50 کندل اخیر)
+   142→        swings_1h = EntryExitCalculator._find_swing_levels(df_1h, lookback=50, window=3)
+   143→        # Swing levels از 4h (30 کندل اخیر)
+   144→        swings_4h = EntryExitCalculator._find_swing_levels(df_4h, lookback=30, window=3) if df_4h is not None else {'highs': [], 'lows': []}
+   145→        # Swing levels از روزانه (20 کندل اخیر)
+   146→        swings_1d = EntryExitCalculator._find_swing_levels(df_1d, lookback=20, window=3) if df_1d is not None else {'highs': [], 'lows': []}
+   147→
+   148→        # حمایت‌ها و مقاومت‌ها
+   149→        all_lows = [s['price'] for s in swings_1h['lows']] + [s['price'] for s in swings_4h['lows']] + [s['price'] for s in swings_1d['lows']]
+   150→        all_highs = [s['price'] for s in swings_1h['highs']] + [s['price'] for s in swings_4h['highs']] + [s['price'] for s in swings_1d['highs']]
+   151→
+   152→        # نزدیک‌ترین حمایت (زیر قیمت فعلی)
+   153→        supports_below = sorted([s for s in all_lows if s < current_price and s > current_price * 0.85], reverse=True)
+   154→        nearest_support = supports_below[0] if supports_below else current_price * 0.95
+   155→
+   156→        # نزدیک‌ترین مقاومت (بالای قیمت فعلی)
+   157→        resistances_above = sorted([r for r in all_highs if r > current_price and r < current_price * 1.15])
+   158→        nearest_resistance = resistances_above[0] if resistances_above else current_price * 1.05
+   159→
+   160→        # ============ بررسی نزدیکی به دیوار فروش ============
+   161→        wall_check = EntryExitCalculator._check_wall_proximity(current_price, order_book, is_long=True)
+   162→
+   163→        # ============ تعیین نقطه ورود ============
+   164→        entry_reasons = []
+   165→        dist_to_resistance = (nearest_resistance - current_price) / current_price * 100
+   166→        dist_to_support = (current_price - nearest_support) / current_price * 100
+   167→
+   168→        if wall_check.get('near_wall') and wall_check['wall_type'] == 'sell_wall_above':
+   169→            # نزدیک دیوار فروش → ورود بعد از شکست دیوار
+   170→            recommended_entry = wall_check['wall_price'] * 1.003  # کمی بالاتر از دیوار شکسته شده
+   171→            entry_strategy = f"ورود بعد از شکست دیوار فروش ({wall_check['wall_distance_pct']:.1f}% بالاتر)"
+   172→            entry_reasons.append(f"دیوار فروش قوی در {wall_check['wall_price']:.6f} شناسایی شد")
+   173→            entry_reasons.append(f"ورود بعد از شکست دیوار برای جلوگیری از استاپ زدن")
+   174→        elif dist_to_resistance < 1.0:
+   175→            # نزدیک مقاومت → ورود بعد از شکست
+   176→            recommended_entry = nearest_resistance * 1.003
+   177→            entry_strategy = "ورود بعد از شکست مقاومت نزدیک"
+   178→            entry_reasons.append(f"نزدیک مقاومت swing در {nearest_resistance:.6f} هستیم")
+   179→            entry_reasons.append("ورود بعد از شکست مقاومت برای تایید روند صعودی")
+   180→        elif dist_to_support < 3.0:
+   181→            # نزدیک حمایت → ورود در پولبک
+   182→            recommended_entry = nearest_support * 1.005
+   183→            entry_strategy = "ورود در پولبک به حمایت"
+   184→            entry_reasons.append(f"نزدیک حمایت swing در {nearest_support:.6f} هستیم")
+   185→            entry_reasons.append("ورود در پولبک به حمایت با ریسک کم")
+   186→        else:
+   187→            # ورود در قیمت فعلی
+   188→            recommended_entry = current_price
+   189→            entry_strategy = "ورود در قیمت فعلی (تایید روند صعودی)"
+   190→            entry_reasons.append("قیمت در فاصله مناسب از حمایت و مقاومت است")
+   191→            entry_reasons.append(f"حمایت در {dist_to_support:.1f}% پایین‌تر، مقاومت در {dist_to_resistance:.1f}% بالاتر")
+   192→
+   193→        # ============ محاسبه استاپ لاس با دلیل ============
+   194→        stop_options = []
+   195→
+   196→        # گزینه 1: زیر حمایت swing
+   197→        if nearest_support < recommended_entry:
+   198→            atr_buffer = atr_1h * 0.3  # 30% ATR زیر حمایت
+   199→            stop_at_support = nearest_support - atr_buffer
+   200→            if stop_at_support < recommended_entry:
+   201→                # پیدا کردن کندل swing
+   202→                swing_info = None
+   203→                for s in swings_1h['lows']:
+   204→                    if abs(s['price'] - nearest_support) / nearest_support < 0.001:
+   205→                        swing_info = s
+   206→                        break
+   207→                tf_label = '1h'
+   208→                if not swing_info:
+   209→                    for s in swings_4h['lows']:
+   210→                        if abs(s['price'] - nearest_support) / nearest_support < 0.001:
+   211→                            swing_info = s
+   212→                            tf_label = '4h'
+   213→                            break
+   214→                if not swing_info:
+   215→                    for s in swings_1d['lows']:
+   216→                        if abs(s['price'] - nearest_support) / nearest_support < 0.001:
+   217→                            swing_info = s
+   218→                            tf_label = 'روزانه'
+   219→                            break
+   220→
+   221→                reason = f"زیر حمایت swing ({tf_label}) در {nearest_support:.6f}"
+   222→                if swing_info:
+   223→                    reason += f" از {swing_info['candles_ago']} کندل قبل"
+   224→                reason += f" + بافر {atr_buffer:.6f} (0.3x ATR 1h)"
+   225→                stop_options.append({
+   226→                    'price': stop_at_support,
+   227→                    'reason': reason,
+   228→                    'type': 'support_based',
+   229→                })
+   230→
+   231→        # گزینه 2: ATR-based (2.5x ATR 4h)
+   232→        atr_stop = recommended_entry - (atr_4h * config.ATR_STOP_MULTIPLIER)
+   233→        stop_options.append({
+   234→            'price': atr_stop,
+   235→            'reason': f"{config.ATR_STOP_MULTIPLIER}x ATR(4h) زیر قیمت ورود = نوسانات 4 ساعته",
+   236→            'type': 'atr_based',
+   237→        })
+   238→
+   239→        # گزینه 3: دیوار خرید Order Book
+   240→        if order_book:
+   241→            bid_walls = order_book.get('bid_walls', [])
+   242→            if len(bid_walls):
+   243→                wall_price = float(bid_walls['price'].max())
+   244→                if wall_price < recommended_entry:
+   245→                    stop_options.append({
+   246→                        'price': wall_price * 0.998,
+   247→                        'reason': f"پشت دیوار خرید Order Book در {wall_price:.6f} (حمایت نقدینگی)",
+   248→                        'type': 'order_book_wall',
+   249→                    })
+   250→
+   251→        # انتخاب بهترین استاپ: بالاترین سطح زیر ورود (محافظه‌کارانه‌ترین)
+   252→        valid_stops = [s for s in stop_options if s['price'] < recommended_entry]
+   253→        if valid_stops:
+   254→            recommended_stop_data = max(valid_stops, key=lambda x: x['price'])
+   255→            recommended_stop = recommended_stop_data['price']
+   256→            stop_reason = recommended_stop_data['reason']
+   257→        else:
+   258→            recommended_stop = atr_stop
+   259→            stop_reason = stop_options[1]['reason'] if len(stop_options) > 1 else "ATR-based"
+   260→
+   261→        # ============ محاسبه تی‌پی‌ها با دلیل ============
+   262→        risk = recommended_entry - recommended_stop
+   263→        targets = []
+   264→
+   265→        # تی‌پی 1: نزدیک‌ترین مقاومت یا RR 1:2 (کدام زودتر)
+   266→        tp1_by_rr = recommended_entry + (risk * 2.0)
+   267→        tp1_reason = ""
+   268→        if nearest_resistance > recommended_entry and nearest_resistance < tp1_by_rr:
+   269→            # مقاومت قبل از RR 1:2 است
+   270→            tp1_price = nearest_resistance * 0.995  # کمی قبل از مقاومت
+   271→            tp1_reason = f"نزدیک مقاومت swing در {nearest_resistance:.6f}"
+   272→            # پیدا کردن اطلاعات swing
+   273→            for s in swings_1h['highs'] + swings_4h['highs'] + swings_1d['highs']:
+   274→                if abs(s['price'] - nearest_resistance) / nearest_resistance < 0.001:
+   275→                    tp1_reason += f" (از {s['candles_ago']} کندل قبل)"
+   276→                    break
+   277→        else:
+   278→            tp1_price = tp1_by_rr
+   279→            tp1_reason = f"RR 1:2 (دو برابر ریسک) = {risk:.6f} سود"
+   280→
+   281→        targets.append({'price': tp1_price, 'reason': tp1_reason, 'rr': 2.0})
+   282→
+   283→        # تی‌پی 2: RR 1:3 یا مقاومت بعدی
+   284→        tp2_by_rr = recommended_entry + (risk * 3.0)
+   285→        # مقاومت بعدی
+   286→        next_resistances = [r for r in resistances_above if r > tp1_price]
+   287→        if next_resistances and next_resistances[0] < tp2_by_rr:
+   288→            tp2_price = next_resistances[0] * 0.995
+   289→            tp2_reason = f"مقاومت بعدی swing در {next_resistances[0]:.6f}"
+   290→        else:
+   291→            tp2_price = tp2_by_rr
+   292→            tp2_reason = f"RR 1:3 (سه برابر ریسک) - هدف اصلی Swing"
+   293→        targets.append({'price': tp2_price, 'reason': tp2_reason, 'rr': 3.0})
+   294→
+   295→        # تی‌پی 3: RR 1:5 یا مقاومت بالاتر
+   296→        tp3_by_rr = recommended_entry + (risk * config.ATR_TARGET_MULTIPLIER)
+   297→        if len(next_resistances) > 1 and next_resistances[1] < tp3_by_rr:
+   298→            tp3_price = next_resistances[1] * 0.995
+   299→            tp3_reason = f"مقاومت بالاتر swing در {next_resistances[1]:.6f}"
+   300→        else:
+   301→            tp3_price = tp3_by_rr
+   302→            tp3_reason = f"RR 1:{config.ATR_TARGET_MULTIPLIER:.0f} - هدف حداکثری Swing"
+   303→        targets.append({'price': tp3_price, 'reason': tp3_reason, 'rr': config.ATR_TARGET_MULTIPLIER})
+   304→
+   305→        # ============ فاصله‌ها ============
+   306→        stop_pct = (recommended_entry - recommended_stop) / recommended_entry * 100
+   307→        tp2_pct = (tp2_price - recommended_entry) / recommended_entry * 100
+   308→        rr = (tp2_price - recommended_entry) / risk if risk > 0 else 0
+   309→
+   310→        return {
+   311→            'direction': 'LONG',
+   312→            'style': 'Swing',
+   313→            'current_price': round(current_price, 6),
+   314→            'entry_price': round(recommended_entry, 6),
+   315→            'entry_strategy': entry_strategy,
+   316→            'entry_reasons': entry_reasons,
+   317→            'stop_loss': round(recommended_stop, 6),
+   318→            'stop_pct': round(stop_pct, 2),
+   319→            'stop_reason': stop_reason,
+   320→            'stop_options': [{'price': round(s['price'], 6), 'reason': s['reason'], 'type': s['type']} for s in stop_options],
+   321→            'target_1': round(tp1_price, 6),
+   322→            'target_1_reason': tp1_reason,
+   323→            'target_2': round(tp2_price, 6),
+   324→            'target_2_reason': tp2_reason,
+   325→            'target_3': round(tp3_price, 6),
+   326→            'target_3_reason': tp3_reason,
+   327→            'targets': [{'price': round(t['price'], 6), 'reason': t['reason'], 'rr': t['rr']} for t in targets],
+   328→            'target_2_pct': round(tp2_pct, 2),
+   329→            'risk_reward': round(rr, 2),
+   330→            'atr_1h': round(atr_1h, 6),
+   331→            'atr_4h': round(atr_4h, 6),
+   332→            'atr_1d': round(atr_1d, 6),
+   333→            'nearest_support': round(nearest_support, 6),
+   334→            'nearest_resistance': round(nearest_resistance, 6),
+   335→            'support_distance_pct': round(dist_to_support, 2),
+   336→            'resistance_distance_pct': round(dist_to_resistance, 2),
+   337→            'wall_check': wall_check,
+   338→        }
+   339→
+   340→    # ============ محاسبه SETUP شورت ============
+   341→    @staticmethod
+   342→    def calculate_short_setup(analysis: Dict, order_book: Dict = None) -> Dict:
+   343→        """
+   344→        Swing Short Setup:
+   345→        - روند از 1d/4h
+   346→        - سطوح از 1h/4h
+   347→        - ورود از 15m
+   348→        - پرهیز از دیوار خرید
+   349→        - هر استاپ و تی‌پی دلیل دارد
+   350→        """
+   351→        tf_15m = analysis.get('15m', {})
+   352→        tf_1h = analysis.get('1h', {})
+   353→        tf_4h = analysis.get('4h', {})
+   354→        tf_1d = analysis.get('1d', {})
+   355→
+   356→        if not tf_15m or not tf_1h:
+   357→            return {}
+   358→
+   359→        state_15m = tf_15m.get('state', {})
+   360→        state_1h = tf_1h.get('state', {})
+   361→        state_4h = tf_4h.get('state', {}) if tf_4h else {}
+   362→        state_1d = tf_1d.get('state', {}) if tf_1d else {}
+   363→
+   364→        current_price = state_15m.get('close', 0)
+   365→        atr_1h = state_1h.get('atr', current_price * 0.03)
+   366→        atr_4h = state_4h.get('atr', atr_1h * 1.5) if state_4h else atr_1h * 1.5
+   367→        atr_1d = state_1d.get('atr', atr_4h * 1.5) if state_1d else atr_4h * 1.5
+   368→
+   369→        # ============ یافتن سطوح ============
+   370→        df_1h = tf_1h.get('dataframe')
+   371→        df_4h = tf_4h.get('dataframe') if tf_4h else None
+   372→        df_1d = tf_1d.get('dataframe') if tf_1d else None
+   373→
+   374→        swings_1h = EntryExitCalculator._find_swing_levels(df_1h, lookback=50, window=3)
+   375→        swings_4h = EntryExitCalculator._find_swing_levels(df_4h, lookback=30, window=3) if df_4h is not None else {'highs': [], 'lows': []}
+   376→        swings_1d = EntryExitCalculator._find_swing_levels(df_1d, lookback=20, window=3) if df_1d is not None else {'highs': [], 'lows': []}
+   377→
+   378→        all_lows = [s['price'] for s in swings_1h['lows']] + [s['price'] for s in swings_4h['lows']] + [s['price'] for s in swings_1d['lows']]
+   379→        all_highs = [s['price'] for s in swings_1h['highs']] + [s['price'] for s in swings_4h['highs']] + [s['price'] for s in swings_1d['highs']]
+   380→
+   381→        # برای شورت: حمایت زیر قیمت (هدف)، مقاومت بالای قیمت (استاپ)
+   382→        supports_below = sorted([s for s in all_lows if s < current_price and s > current_price * 0.85], reverse=True)
+   383→        nearest_support = supports_below[0] if supports_below else current_price * 0.95
+   384→
+   385→        resistances_above = sorted([r for r in all_highs if r > current_price and r < current_price * 1.15])
+   386→        nearest_resistance = resistances_above[0] if resistances_above else current_price * 1.05
+   387→
+   388→        # ============ بررسی نزدیکی به دیوار خرید ============
+   389→        wall_check = EntryExitCalculator._check_wall_proximity(current_price, order_book, is_long=False)
+   390→
+   391→        # ============ تعیین نقطه ورود ============
+   392→        entry_reasons = []
+   393→        dist_to_resistance = (nearest_resistance - current_price) / current_price * 100
+   394→        dist_to_support = (current_price - nearest_support) / current_price * 100
+   395→
+   396→        if wall_check.get('near_wall') and wall_check['wall_type'] == 'buy_wall_below':
+   397→            # نزدیک دیوار خرید → ورود بعد از شکست دیوار (شکست نزولی)
+   398→            recommended_entry = wall_check['wall_price'] * 0.997
+   399→            entry_strategy = f"ورود بعد از شکست دیوار خرید ({wall_check['wall_distance_pct']:.1f}% پایین‌تر)"
+   400→            entry_reasons.append(f"دیوار خرید قوی در {wall_check['wall_price']:.6f} شناسایی شد")
+   401→            entry_reasons.append(f"ورود بعد از شکست دیوار برای جلوگیری از استاپ زدن")
+   402→        elif dist_to_support < 1.0:
+   403→            # نزدیک حمایت → ورود بعد از شکست حمایت
+   404→            recommended_entry = nearest_support * 0.997
+   405→            entry_strategy = "ورود بعد از شکست حمایت نزدیک"
+   406→            entry_reasons.append(f"نزدیک حمایت swing در {nearest_support:.6f} هستیم")
+   407→            entry_reasons.append("ورود بعد از شکست حمایت برای تایید روند نزولی")
+   408→        elif dist_to_resistance < 3.0:
+   409→            # نزدیک مقاومت → ورود در پولبک
+   410→            recommended_entry = nearest_resistance * 0.995
+   411→            entry_strategy = "ورود در پولبک به مقاومت"
+   412→            entry_reasons.append(f"نزدیک مقاومت swing در {nearest_resistance:.6f} هستیم")
+   413→            entry_reasons.append("ورود در پولبک به مقاومت با ریسک کم")
+   414→        else:
+   415→            recommended_entry = current_price
+   416→            entry_strategy = "ورود در قیمت فعلی (تایید روند نزولی)"
+   417→            entry_reasons.append("قیمت در فاصله مناسب از حمایت و مقاومت است")
+   418→            entry_reasons.append(f"مقاومت در {dist_to_resistance:.1f}% بالاتر، حمایت در {dist_to_support:.1f}% پایین‌تر")
+   419→
+   420→        # ============ محاسبه استاپ لاس با دلیل ============
+   421→        stop_options = []
+   422→
+   423→        # گزینه 1: بالای مقاومت swing
+   424→        if nearest_resistance > recommended_entry:
+   425→            atr_buffer = atr_1h * 0.3
+   426→            stop_at_resistance = nearest_resistance + atr_buffer
+   427→            if stop_at_resistance > recommended_entry:
+   428→                swing_info = None
+   429→                for s in swings_1h['highs']:
+   430→                    if abs(s['price'] - nearest_resistance) / nearest_resistance < 0.001:
+   431→                        swing_info = s
+   432→                        break
+   433→                tf_label = '1h'
+   434→                if not swing_info:
+   435→                    for s in swings_4h['highs']:
+   436→                        if abs(s['price'] - nearest_resistance) / nearest_resistance < 0.001:
+   437→                            swing_info = s
+   438→                            tf_label = '4h'
+   439→                            break
+   440→                if not swing_info:
+   441→                    for s in swings_1d['highs']:
+   442→                        if abs(s['price'] - nearest_resistance) / nearest_resistance < 0.001:
+   443→                            swing_info = s
+   444→                            tf_label = 'روزانه'
+   445→                            break
+   446→
+   447→                reason = f"بالای مقاومت swing ({tf_label}) در {nearest_resistance:.6f}"
+   448→                if swing_info:
+   449→                    reason += f" از {swing_info['candles_ago']} کندل قبل"
+   450→                reason += f" + بافر {atr_buffer:.6f} (0.3x ATR 1h)"
+   451→                stop_options.append({
+   452→                    'price': stop_at_resistance,
+   453→                    'reason': reason,
+   454→                    'type': 'resistance_based',
+   455→                })
+   456→
+   457→        # گزینه 2: ATR-based
+   458→        atr_stop = recommended_entry + (atr_4h * config.ATR_STOP_MULTIPLIER)
+   459→        stop_options.append({
+   460→            'price': atr_stop,
+   461→            'reason': f"{config.ATR_STOP_MULTIPLIER}x ATR(4h) بالای قیمت ورود = نوسانات 4 ساعته",
+   462→            'type': 'atr_based',
+   463→        })
+   464→
+   465→        # گزینه 3: دیوار فروش Order Book
+   466→        if order_book:
+   467→            ask_walls = order_book.get('ask_walls', [])
+   468→            if len(ask_walls):
+   469→                wall_price = float(ask_walls['price'].min())
+   470→                if wall_price > recommended_entry:
+   471→                    stop_options.append({
+   472→                        'price': wall_price * 1.002,
+   473→                        'reason': f"پشت دیوار فروش Order Book در {wall_price:.6f} (مقاومت نقدینگی)",
+   474→                        'type': 'order_book_wall',
+   475→                    })
+   476→
+   477→        # انتخاب بهترین استاپ: پایین‌ترین سطح بالای ورود (محافظه‌کارانه‌ترین)
+   478→        valid_stops = [s for s in stop_options if s['price'] > recommended_entry]
+   479→        if valid_stops:
+   480→            recommended_stop_data = min(valid_stops, key=lambda x: x['price'])
+   481→            recommended_stop = recommended_stop_data['price']
+   482→            stop_reason = recommended_stop_data['reason']
+   483→        else:
+   484→            recommended_stop = atr_stop
+   485→            stop_reason = stop_options[1]['reason'] if len(stop_options) > 1 else "ATR-based"
+   486→
+   487→        # ============ محاسبه تی‌پی‌ها با دلیل ============
+   488→        risk = recommended_stop - recommended_entry
+   489→        targets = []
+   490→
+   491→        # تی‌پی 1: نزدیک‌ترین حمایت یا RR 1:2
+   492→        tp1_by_rr = recommended_entry - (risk * 2.0)
+   493→        tp1_reason = ""
+   494→        if nearest_support < recommended_entry and nearest_support > tp1_by_rr:
+   495→            tp1_price = nearest_support * 1.005  # کمی قبل از حمایت
+   496→            tp1_reason = f"نزدیک حمایت swing در {nearest_support:.6f}"
+   497→            for s in swings_1h['lows'] + swings_4h['lows'] + swings_1d['lows']:
+   498→                if abs(s['price'] - nearest_support) / nearest_support < 0.001:
+   499→                    tp1_reason += f" (از {s['candles_ago']} کندل قبل)"
+   500→                    break
+   501→        else:
+   502→            tp1_price = tp1_by_rr
+   503→            tp1_reason = f"RR 1:2 (دو برابر ریسک) = {risk:.6f} سود"
+   504→
+   505→        targets.append({'price': tp1_price, 'reason': tp1_reason, 'rr': 2.0})
+   506→
+   507→        # تی‌پی 2: RR 1:3 یا حمایت بعدی
+   508→        tp2_by_rr = recommended_entry - (risk * 3.0)
+   509→        next_supports = [s for s in supports_below if s < tp1_price]
+   510→        if next_supports and next_supports[0] > tp2_by_rr:
+   511→            tp2_price = next_supports[0] * 1.005
+   512→            tp2_reason = f"حمایت بعدی swing در {next_supports[0]:.6f}"
+   513→        else:
+   514→            tp2_price = tp2_by_rr
+   515→            tp2_reason = f"RR 1:3 (سه برابر ریسک) - هدف اصلی Swing"
+   516→        targets.append({'price': tp2_price, 'reason': tp2_reason, 'rr': 3.0})
+   517→
+   518→        # تی‌پی 3: RR 1:5 یا حمایت پایین‌تر
+   519→        tp3_by_rr = recommended_entry - (risk * config.ATR_TARGET_MULTIPLIER)
+   520→        if len(next_supports) > 1 and next_supports[1] > tp3_by_rr:
+   521→            tp3_price = next_supports[1] * 1.005
+   522→            tp3_reason = f"حمایت پایین‌تر swing در {next_supports[1]:.6f}"
+   523→        else:
+   524→            tp3_price = tp3_by_rr
+   525→            tp3_reason = f"RR 1:{config.ATR_TARGET_MULTIPLIER:.0f} - هدف حداکثری Swing"
+   526→        targets.append({'price': tp3_price, 'reason': tp3_reason, 'rr': config.ATR_TARGET_MULTIPLIER})
+   527→
+   528→        # ============ فاصله‌ها ============
+   529→        stop_pct = (recommended_stop - recommended_entry) / recommended_entry * 100
+   530→        tp2_pct = (recommended_entry - tp2_price) / recommended_entry * 100
+   531→        rr = (recommended_entry - tp2_price) / risk if risk > 0 else 0
+   532→
+   533→        return {
+   534→            'direction': 'SHORT',
+   535→            'style': 'Swing',
+   536→            'current_price': round(current_price, 6),
+   537→            'entry_price': round(recommended_entry, 6),
+   538→            'entry_strategy': entry_strategy,
+   539→            'entry_reasons': entry_reasons,
+   540→            'stop_loss': round(recommended_stop, 6),
+   541→            'stop_pct': round(stop_pct, 2),
+   542→            'stop_reason': stop_reason,
+   543→            'stop_options': [{'price': round(s['price'], 6), 'reason': s['reason'], 'type': s['type']} for s in stop_options],
+   544→            'target_1': round(tp1_price, 6),
+   545→            'target_1_reason': tp1_reason,
+   546→            'target_2': round(tp2_price, 6),
+   547→            'target_2_reason': tp2_reason,
+   548→            'target_3': round(tp3_price, 6),
+   549→            'target_3_reason': tp3_reason,
+   550→            'targets': [{'price': round(t['price'], 6), 'reason': t['reason'], 'rr': t['rr']} for t in targets],
+   551→            'target_2_pct': round(tp2_pct, 2),
+   552→            'risk_reward': round(rr, 2),
+   553→            'atr_1h': round(atr_1h, 6),
+   554→            'atr_4h': round(atr_4h, 6),
+   555→            'atr_1d': round(atr_1d, 6),
+   556→            'nearest_support': round(nearest_support, 6),
+   557→            'nearest_resistance': round(nearest_resistance, 6),
+   558→            'support_distance_pct': round(dist_to_support, 2),
+   559→            'resistance_distance_pct': round(dist_to_resistance, 2),
+   560→            'wall_check': wall_check,
+   561→        }
+   562→

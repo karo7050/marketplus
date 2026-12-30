@@ -1,0 +1,1610 @@
+     1→"use client";
+     2→
+     3→import {
+     4→  useCallback,
+     5→  useEffect,
+     6→  useMemo,
+     7→  useRef,
+     8→  useState,
+     9→} from "react";
+    10→import Link from "next/link";
+    11→import { useRouter } from "next/navigation";
+    12→import { cn } from "@/lib/utils";
+    13→import {
+    14→  Card,
+    15→  CardContent,
+    16→  CardHeader,
+    17→  CardTitle,
+    18→} from "@/components/ui/card";
+    19→import { Skeleton } from "@/components/ui/skeleton";
+    20→import { Button } from "@/components/ui/button";
+    21→import { Input } from "@/components/ui/input";
+    22→import { Checkbox } from "@/components/ui/checkbox";
+    23→import {
+    24→  Popover,
+    25→  PopoverContent,
+    26→  PopoverTrigger,
+    27→} from "@/components/ui/popover";
+    28→import {
+    29→  Select,
+    30→  SelectContent,
+    31→  SelectItem,
+    32→  SelectTrigger,
+    33→  SelectValue,
+    34→} from "@/components/ui/select";
+    35→import {
+    36→  Collapsible,
+    37→  CollapsibleContent,
+    38→  CollapsibleTrigger,
+    39→} from "@/components/ui/collapsible";
+    40→import {
+    41→  Table,
+    42→  TableBody,
+    43→  TableCell,
+    44→  TableHead,
+    45→  TableHeader,
+    46→  TableRow,
+    47→} from "@/components/ui/table";
+    48→import {
+    49→  ArrowDown,
+    50→  ArrowUp,
+    51→  ArrowUpDown,
+    52→  RefreshCw,
+    53→  Search,
+    54→  Radar,
+    55→  SlidersHorizontal,
+    56→  Columns3,
+    57→  RotateCcw,
+    58→  ChevronDown,
+    59→  ChevronLeft,
+    60→  ChevronRight,
+    61→  Star,
+    62→  X,
+    63→  Save,
+    64→} from "lucide-react";
+    65→
+    66→import { api, ApiError } from "@/lib/api";
+    67→import type { CoinRow } from "@/types";
+    68→import {
+    69→  formatPrice,
+    70→  formatCompactUsd,
+    71→  baseSymbol,
+    72→} from "@/lib/format";
+    73→import { ErrorState, EmptyState } from "@/components/common/states";
+    74→import {
+    75→  DirectionBadge,
+    76→  ChangeText,
+    77→  RsiCell,
+    78→  ConfidenceBar,
+    79→} from "@/components/common/badges";
+    80→import {
+    81→  MiniCandles,
+    82→  MiniTfToggle,
+    83→  type MiniTf,
+    84→} from "@/components/market/mini-candles";
+    85→
+    86→// ====== Filter model ====== //
+    87→
+    88→type FilterKey =
+    89→  | "all"
+    90→  | "long"
+    91→  | "short"
+    92→  | "strong-vs-btc"
+    93→  | "high-volume"
+    94→  | "high-rvol"
+    95→  | "high-oi"
+    96→  | "high-liquidity"
+    97→  | "high-volatility"
+    98→  | "breakout"
+    99→  | "breakdown"
+   100→  | "strong-bullish"
+   101→  | "strong-bearish"
+   102→  | "high-opportunity"
+   103→  | "watch-only";
+   104→
+   105→type CombineMode = "AND" | "OR";
+   106→
+   107→type SortKey =
+   108→  | "symbol"
+   109→  | "price"
+   110→  | "change_24h"
+   111→  | "volume_24h"
+   112→  | "rsi_1h"
+   113→  | "adx"
+   114→  | "confidence"
+   115→  | "vs_btc"
+   116→  | "rvol"
+   117→  | "atr_pct"
+   118→  | "oi_change_pct";
+   119→
+   120→type ColumnKey =
+   121→  | "price"
+   122→  | "change_24h"
+   123→  | "volume"
+   124→  | "vs_btc"
+   125→  | "rvol"
+   126→  | "atr_pct"
+   127→  | "oi_change_pct"
+   128→  | "rsi"
+   129→  | "adx"
+   130→  | "confidence";
+   131→
+   132→interface Thresholds {
+   133→  /** STRONG VS BTC: vs_btc must exceed this (percentage points). */
+   134→  vsBtc: number;
+   135→  /** HIGH VOLUME: volume_24h >= median(volume) * volumeFactor. */
+   136→  volumeFactor: number;
+   137→  /** HIGH RVOL: rvol >= this. */
+   138→  rvol: number;
+   139→  /** HIGH OI ACTIVITY: |oi_change_pct| >= this (percent). */
+   140→  oi: number;
+   141→  /** HIGH LIQUIDITY: (liquidity_usd ?? volume_24h) >= this (USD). */
+   142→  liquidity: number;
+   143→  /** HIGH VOLATILITY: atr_pct >= this (percent). */
+   144→  atrPct: number;
+   145→  /** HIGH OPPORTUNITY: max(long_score, short_score) >= this. */
+   146→  opportunity: number;
+   147→  /** Rows per page. */
+   148→  pageSize: number;
+   149→}
+   150→
+   151→const DEFAULT_THRESHOLDS: Thresholds = {
+   152→  vsBtc: 2,
+   153→  volumeFactor: 1.5,
+   154→  rvol: 1.5,
+   155→  oi: 5,
+   156→  liquidity: 10_000_000,
+   157→  atrPct: 3,
+   158→  opportunity: 60,
+   159→  pageSize: 50,
+   160→};
+   161→
+   162→const PAGE_SIZES = [25, 50, 100];
+   163→
+   164→const DEFAULT_COLUMNS: Record<ColumnKey, boolean> = {
+   165→  price: true,
+   166→  change_24h: true,
+   167→  volume: true,
+   168→  vs_btc: true,
+   169→  rvol: false, // null until the metrics migration lands — off by default
+   170→  atr_pct: false,
+   171→  oi_change_pct: false,
+   172→  rsi: true,
+   173→  adx: true,
+   174→  confidence: true,
+   175→};
+   176→
+   177→const STORAGE_KEYS = {
+   178→  thresholds: "mp-scanner-thresholds-v1",
+   179→  presets: "mp-scanner-presets-v1",
+   180→  columns: "mp-scanner-columns-v1",
+   181→} as const;
+   182→
+   183→interface ColumnDef {
+   184→  key: ColumnKey;
+   185→  label: string;
+   186→  /** Sort key; omit for non-sortable columns. */
+   187→  sortKey?: SortKey;
+   188→  /** Responsive visibility classes (e.g. hidden on small screens). */
+   189→  responsive?: string;
+   190→  hint?: string;
+   191→}
+   192→
+   193→/** Toggleable columns in table render order (Symbol + Signal are fixed). */
+   194→const COLUMN_DEFS: ColumnDef[] = [
+   195→  { key: "price", label: "Price", sortKey: "price" },
+   196→  { key: "change_24h", label: "24h %", sortKey: "change_24h" },
+   197→  {
+   198→    key: "volume",
+   199→    label: "Volume",
+   200→    sortKey: "volume_24h",
+   201→    responsive: "hidden md:table-cell",
+   202→  },
+   203→  {
+   204→    key: "vs_btc",
+   205→    label: "vs BTC",
+   206→    sortKey: "vs_btc",
+   207→    responsive: "hidden md:table-cell",
+   208→    hint: "24h coin change minus BTC 24h change",
+   209→  },
+   210→  {
+   211→    key: "rvol",
+   212→    label: "RVOL",
+   213→    sortKey: "rvol",
+   214→    responsive: "hidden md:table-cell",
+   215→    hint: "Relative volume (needs metrics migration)",
+   216→  },
+   217→  {
+   218→    key: "atr_pct",
+   219→    label: "ATR %",
+   220→    sortKey: "atr_pct",
+   221→    responsive: "hidden md:table-cell",
+   222→    hint: "Volatility (needs metrics migration)",
+   223→  },
+   224→  {
+   225→    key: "oi_change_pct",
+   226→    label: "OI %",
+   227→    sortKey: "oi_change_pct",
+   228→    responsive: "hidden md:table-cell",
+   229→    hint: "24h open-interest change (needs metrics migration)",
+   230→  },
+   231→  { key: "rsi", label: "RSI", sortKey: "rsi_1h" },
+   232→  { key: "adx", label: "ADX", sortKey: "adx", responsive: "hidden sm:table-cell" },
+   233→  { key: "confidence", label: "Conf.", sortKey: "confidence" },
+   234→];
+   235→
+   236→interface FilterDef {
+   237→  key: FilterKey;
+   238→  label: string;
+   239→  hint: string;
+   240→  /** Availability counter shown inside the chip (rows that carry this field). */
+   241→  availKey?: "rvol" | "oi" | "atr" | "breakout" | "breakdown";
+   242→}
+   243→
+   244→const FILTER_DEFS: FilterDef[] = [
+   245→  { key: "all", label: "All", hint: "Show every coin" },
+   246→  { key: "long", label: "Long Setup", hint: "direction = LONG" },
+   247→  { key: "short", label: "Short Setup", hint: "direction = SHORT" },
+   248→  {
+   249→    key: "strong-vs-btc",
+   250→    label: "Strong vs BTC",
+   251→    hint: "Outperforms BTC by more than the configured threshold",
+   252→  },
+   253→  {
+   254→    key: "high-volume",
+   255→    label: "High Volume",
+   256→    hint: "24h volume above the configured multiple of the universe median",
+   257→  },
+   258→  {
+   259→    key: "high-rvol",
+   260→    label: "High RVOL",
+   261→    hint: "Relative volume above threshold (nulls excluded)",
+   262→    availKey: "rvol",
+   263→  },
+   264→  {
+   265→    key: "high-oi",
+   266→    label: "High OI Activity",
+   267→    hint: "Absolute 24h OI change above threshold (nulls excluded)",
+   268→    availKey: "oi",
+   269→  },
+   270→  {
+   271→    key: "high-liquidity",
+   272→    label: "High Liquidity",
+   273→    hint: "Order-book depth (or 24h volume fallback) above threshold",
+   274→  },
+   275→  {
+   276→    key: "high-volatility",
+   277→    label: "High Volatility",
+   278→    hint: "ATR % above threshold (nulls excluded)",
+   279→    availKey: "atr",
+   280→  },
+   281→  {
+   282→    key: "breakout",
+   283→    label: "Breakout",
+   284→    hint: "Scanner flagged a breakout",
+   285→    availKey: "breakout",
+   286→  },
+   287→  {
+   288→    key: "breakdown",
+   289→    label: "Breakdown",
+   290→    hint: "Scanner flagged a breakdown",
+   291→    availKey: "breakdown",
+   292→  },
+   293→  {
+   294→    key: "strong-bullish",
+   295→    label: "Strong Bullish",
+   296→    hint: "LONG + outperforming BTC + RSI 1h >= 55",
+   297→  },
+   298→  {
+   299→    key: "strong-bearish",
+   300→    label: "Strong Bearish",
+   301→    hint: "SHORT + underperforming BTC + RSI 1h <= 45",
+   302→  },
+   303→  {
+   304→    key: "high-opportunity",
+   305→    label: "High Opportunity",
+   306→    hint: "max(long score, short score) above threshold",
+   307→  },
+   308→  {
+   309→    key: "watch-only",
+   310→    label: "Watch Only",
+   311→    hint: "Rows without an actionable LONG/SHORT decision",
+   312→  },
+   313→];
+   314→
+   315→interface ScannerPreset {
+   316→  id: string;
+   317→  name: string;
+   318→  chips: FilterKey[]; // never contains "all"
+   319→  thresholds: Thresholds;
+   320→  combine: CombineMode;
+   321→}
+   322→
+   323→// ====== Helpers ====== //
+   324→
+   325→/**
+   326→ * breakout_flag arrives as "BREAKOUT" | "BREAKDOWN" | null once the metrics
+   327→ * migration lands; the legacy encoding was boolean. Normalize both.
+   328→ */
+   329→function breakoutLabel(c: CoinRow): "BREAKOUT" | "BREAKDOWN" | null {
+   330→  const raw: unknown = c.breakout_flag;
+   331→  if (typeof raw === "string") {
+   332→    const v = raw.trim().toUpperCase();
+   333→    if (v === "BREAKOUT") return "BREAKOUT";
+   334→    if (v === "BREAKDOWN") return "BREAKDOWN";
+   335→    return null;
+   336→  }
+   337→  if (raw === true) return "BREAKOUT";
+   338→  if (raw === false) return "BREAKDOWN";
+   339→  return null;
+   340→}
+   341→
+   342→function makePredicate(
+   343→  key: FilterKey,
+   344→  t: Thresholds,
+   345→  volumeMedian: number,
+   346→): (c: CoinRow) => boolean {
+   347→  return (c: CoinRow): boolean => {
+   348→    const dir = (c.direction ?? "").toUpperCase();
+   349→    switch (key) {
+   350→      case "long":
+   351→        return dir === "LONG";
+   352→      case "short":
+   353→        return dir === "SHORT";
+   354→      case "strong-vs-btc":
+   355→        // REAL relative strength: null vs_btc can never qualify.
+   356→        return c.vs_btc != null && c.vs_btc > t.vsBtc;
+   357→      case "high-volume":
+   358→        return (
+   359→          (c.volume_24h ?? 0) > 0 &&
+   360→          (c.volume_24h ?? 0) >= volumeMedian * t.volumeFactor
+   361→        );
+   362→      case "high-rvol":
+   363→        return c.rvol != null && c.rvol >= t.rvol;
+   364→      case "high-oi":
+   365→        return c.oi_change_pct != null && Math.abs(c.oi_change_pct) >= t.oi;
+   366→      case "high-liquidity":
+   367→        return (c.liquidity_usd ?? c.volume_24h ?? 0) >= t.liquidity;
+   368→      case "high-volatility":
+   369→        return c.atr_pct != null && c.atr_pct >= t.atrPct;
+   370→      case "breakout":
+   371→        return breakoutLabel(c) === "BREAKOUT";
+   372→      case "breakdown":
+   373→        return breakoutLabel(c) === "BREAKDOWN";
+   374→      case "strong-bullish":
+   375→        return (
+   376→          dir === "LONG" &&
+   377→          c.vs_btc != null &&
+   378→          c.vs_btc > 0 &&
+   379→          c.rsi_1h != null &&
+   380→          c.rsi_1h >= 55
+   381→        );
+   382→      case "strong-bearish":
+   383→        return (
+   384→          dir === "SHORT" &&
+   385→          c.vs_btc != null &&
+   386→          c.vs_btc < 0 &&
+   387→          c.rsi_1h != null &&
+   388→          c.rsi_1h <= 45
+   389→        );
+   390→      case "high-opportunity":
+   391→        return Math.max(c.long_score ?? 0, c.short_score ?? 0) >= t.opportunity;
+   392→      case "watch-only":
+   393→        return dir !== "LONG" && dir !== "SHORT";
+   394→      default:
+   395→        return true;
+   396→    }
+   397→  };
+   398→}
+   399→
+   400→function medianOf(values: number[]): number {
+   401→  const v = values.filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+   402→  if (v.length === 0) return 0;
+   403→  const mid = Math.floor(v.length / 2);
+   404→  return v.length % 2 === 0 ? (v[mid - 1] + v[mid]) / 2 : v[mid];
+   405→}
+   406→
+   407→function sortValue(c: CoinRow, key: SortKey): number | string | null {
+   408→  switch (key) {
+   409→    case "symbol":
+   410→      return baseSymbol(c.symbol);
+   411→    case "price":
+   412→      return c.price ?? c.entry_price ?? null;
+   413→    case "change_24h":
+   414→      return c.change_24h ?? null;
+   415→    case "volume_24h":
+   416→      return c.volume_24h ?? null;
+   417→    case "rsi_1h":
+   418→      return c.rsi_1h ?? null;
+   419→    case "adx":
+   420→      return c.adx ?? null;
+   421→    case "confidence":
+   422→      return c.confidence ?? null;
+   423→    case "vs_btc":
+   424→      return c.vs_btc ?? null;
+   425→    case "rvol":
+   426→      return c.rvol ?? null;
+   427→    case "atr_pct":
+   428→      return c.atr_pct ?? null;
+   429→    case "oi_change_pct":
+   430→      return c.oi_change_pct ?? null;
+   431→    default:
+   432→      return null;
+   433→  }
+   434→}
+   435→
+   436→function computeStats(list: CoinRow[]) {
+   437→  const longs = list.filter((c) => (c.direction ?? "").toUpperCase() === "LONG").length;
+   438→  const shorts = list.filter((c) => (c.direction ?? "").toUpperCase() === "SHORT").length;
+   439→  // confidence is stored as a 0..1 fraction — keep the average a fraction
+   440→  // here and scale at the display site so "53%" means 0.53, not 0.53%.
+   441→  const avgConf =
+   442→    list.length > 0
+   443→      ? list.reduce((s, c) => s + (c.confidence ?? 0), 0) / list.length
+   444→      : 0;
+   445→  return { total: list.length, longs, shorts, avgConf: avgConf * 100 };
+   446→}
+   447→
+   448→function loadJson(key: string): unknown {
+   449→  if (typeof window === "undefined") return null;
+   450→  try {
+   451→    const raw = window.localStorage.getItem(key);
+   452→    return raw ? (JSON.parse(raw) as unknown) : null;
+   453→  } catch {
+   454→    return null;
+   455→  }
+   456→}
+   457→
+   458→function saveJson(key: string, value: unknown): void {
+   459→  if (typeof window === "undefined") return;
+   460→  try {
+   461→    window.localStorage.setItem(key, JSON.stringify(value));
+   462→  } catch {
+   463→    /* storage full or unavailable — settings simply stay session-only */
+   464→  }
+   465→}
+   466→
+   467→function sanitizeThresholds(raw: unknown): Thresholds {
+   468→  const out: Thresholds = { ...DEFAULT_THRESHOLDS };
+   469→  if (!raw || typeof raw !== "object") return out;
+   470→  const r = raw as Record<string, unknown>;
+   471→  (Object.keys(DEFAULT_THRESHOLDS) as (keyof Thresholds)[]).forEach((k) => {
+   472→    const n = Number(r[k]);
+   473→    if (Number.isFinite(n) && n >= 0) {
+   474→      (out[k] as number) = n;
+   475→    }
+   476→  });
+   477→  if (!PAGE_SIZES.includes(out.pageSize)) out.pageSize = DEFAULT_THRESHOLDS.pageSize;
+   478→  return out;
+   479→}
+   480→
+   481→function sanitizeColumns(raw: unknown): Record<ColumnKey, boolean> {
+   482→  const out: Record<ColumnKey, boolean> = { ...DEFAULT_COLUMNS };
+   483→  if (!raw || typeof raw !== "object") return out;
+   484→  const r = raw as Record<string, unknown>;
+   485→  (Object.keys(DEFAULT_COLUMNS) as ColumnKey[]).forEach((k) => {
+   486→    if (typeof r[k] === "boolean") out[k] = r[k] as boolean;
+   487→  });
+   488→  return out;
+   489→}
+   490→
+   491→const VALID_FILTER_KEYS = new Set(
+   492→  FILTER_DEFS.filter((f) => f.key !== "all").map((f) => f.key),
+   493→);
+   494→
+   495→function sanitizePresets(raw: unknown): ScannerPreset[] {
+   496→  if (!Array.isArray(raw)) return [];
+   497→  const out: ScannerPreset[] = [];
+   498→  for (const item of raw) {
+   499→    if (!item || typeof item !== "object") continue;
+   500→    const r = item as Record<string, unknown>;
+   501→    const name = typeof r.name === "string" ? r.name : "";
+   502→    if (!name) continue;
+   503→    const chips = Array.isArray(r.chips)
+   504→      ? (r.chips.filter(
+   505→          (k): k is FilterKey =>
+   506→            typeof k === "string" && VALID_FILTER_KEYS.has(k as FilterKey),
+   507→        ) as FilterKey[])
+   508→      : [];
+   509→    out.push({
+   510→      id:
+   511→        typeof r.id === "string" && r.id
+   512→          ? r.id
+   513→          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+   514→      name,
+   515→      chips,
+   516→      thresholds: sanitizeThresholds(r.thresholds),
+   517→      combine: r.combine === "OR" ? "OR" : "AND",
+   518→    });
+   519→  }
+   520→  return out;
+   521→}
+   522→
+   523→function newPresetId(): string {
+   524→  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+   525→}
+   526→
+   527→// ====== UI building blocks (module scope — never inside the page) ====== //
+   528→
+   529→function SortHeader({
+   530→  label,
+   531→  sort,
+   532→  sortKey,
+   533→  sortDir,
+   534→  onSort,
+   535→  title,
+   536→}: {
+   537→  label: string;
+   538→  sort?: SortKey;
+   539→  sortKey: SortKey;
+   540→  sortDir: "asc" | "desc";
+   541→  onSort: (key: SortKey) => void;
+   542→  title?: string;
+   543→}) {
+   544→  const active = sort != null && sortKey === sort;
+   545→  return (
+   546→    <button
+   547→      type="button"
+   548→      onClick={sort ? () => onSort(sort) : undefined}
+   549→      title={title}
+   550→      className={cn(
+   551→        "inline-flex items-center gap-1 text-xs font-medium uppercase tracking-wide transition-colors",
+   552→        active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+   553→      )}
+   554→      disabled={!sort}
+   555→    >
+   556→      {label}
+   557→      {sort &&
+   558→        (active ? (
+   559→          sortDir === "asc" ? (
+   560→            <ArrowUp className="size-3" />
+   561→          ) : (
+   562→            <ArrowDown className="size-3" />
+   563→          )
+   564→        ) : (
+   565→          <ArrowUpDown className="size-3 opacity-50" />
+   566→        ))}
+   567→    </button>
+   568→  );
+   569→}
+   570→
+   571→function CombineToggle({
+   572→  value,
+   573→  onChange,
+   574→}: {
+   575→  value: CombineMode;
+   576→  onChange: (mode: CombineMode) => void;
+   577→}) {
+   578→  return (
+   579→    <div
+   580→      className="inline-flex h-8 shrink-0 overflow-hidden rounded-md border border-border"
+   581→      role="group"
+   582→      aria-label="Combine mode for multiple filters"
+   583→    >
+   584→      {(["AND", "OR"] as CombineMode[]).map((m) => (
+   585→        <button
+   586→          key={m}
+   587→          type="button"
+   588→          onClick={() => onChange(m)}
+   589→          aria-pressed={value === m}
+   590→          className={cn(
+   591→            "px-3 text-xs font-medium transition-colors",
+   592→            value === m
+   593→              ? "bg-primary text-primary-foreground"
+   594→              : "text-muted-foreground hover:bg-accent hover:text-foreground",
+   595→          )}
+   596→        >
+   597→          {m}
+   598→        </button>
+   599→      ))}
+   600→    </div>
+   601→  );
+   602→}
+   603→
+   604→function MiniStat({
+   605→  label,
+   606→  value,
+   607→  valueClass,
+   608→  filteredValue,
+   609→  showFiltered,
+   610→}: {
+   611→  label: string;
+   612→  value: string;
+   613→  valueClass?: string;
+   614→  filteredValue: string;
+   615→  showFiltered: boolean;
+   616→}) {
+   617→  return (
+   618→    <Card className="py-3">
+   619→      <CardContent className="px-4 py-1">
+   620→        <div className="flex items-center justify-between gap-2">
+   621→          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+   622→            {label}
+   623→          </p>
+   624→          {showFiltered && (
+   625→            <span
+   626→              className="rounded bg-secondary px-1.5 py-0.5 text-[9px] text-muted-foreground"
+   627→              title="Count within the active filters"
+   628→            >
+   629→              filtered: {filteredValue}
+   630→            </span>
+   631→          )}
+   632→        </div>
+   633→        <p
+   634→          className={cn(
+   635→            "font-mono text-lg font-semibold tabular-nums",
+   636→            valueClass,
+   637→          )}
+   638→        >
+   639→          {value}
+   640→        </p>
+   641→      </CardContent>
+   642→    </Card>
+   643→  );
+   644→}
+   645→
+   646→function ThresholdField({
+   647→  id,
+   648→  label,
+   649→  hint,
+   650→  value,
+   651→  min = 0,
+   652→  step = 1,
+   653→  onChange,
+   654→}: {
+   655→  id: string;
+   656→  label: string;
+   657→  hint?: string;
+   658→  value: number;
+   659→  min?: number;
+   660→  step?: number;
+   661→  onChange: (n: number) => void;
+   662→}) {
+   663→  return (
+   664→    <div className="space-y-1">
+   665→      <label
+   666→        htmlFor={id}
+   667→        className="block text-[11px] font-medium text-muted-foreground"
+   668→      >
+   669→        {label}
+   670→      </label>
+   671→      <Input
+   672→        id={id}
+   673→        type="number"
+   674→        inputMode="decimal"
+   675→        value={value}
+   676→        min={min}
+   677→        step={step}
+   678→        onChange={(e) => {
+   679→          const raw = e.target.value;
+   680→          if (raw.trim() === "") return; // keep previous value while cleared
+   681→          const n = Number(raw);
+   682→          if (Number.isFinite(n) && n >= min) onChange(n);
+   683→        }}
+   684→        className="h-8"
+   685→      />
+   686→      {hint && <p className="text-[10px] leading-snug text-muted-foreground">{hint}</p>}
+   687→    </div>
+   688→  );
+   689→}
+   690→
+   691→// ====== Page ====== //
+   692→
+   693→export default function ScannerPage() {
+   694→  const router = useRouter();
+   695→  const [coins, setCoins] = useState<CoinRow[]>([]);
+   696→  const [loading, setLoading] = useState(true);
+   697→  const [error, setError] = useState<string | null>(null);
+   698→  const [query, setQuery] = useState("");
+   699→  const [selected, setSelected] = useState<FilterKey[]>([]); // "all" === []
+   700→  const [combine, setCombine] = useState<CombineMode>("AND");
+   701→  const [thresholds, setThresholds] = useState<Thresholds>(DEFAULT_THRESHOLDS);
+   702→  const [presets, setPresets] = useState<ScannerPreset[]>([]);
+   703→  const [presetName, setPresetName] = useState("");
+   704→  const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>(
+   705→    DEFAULT_COLUMNS,
+   706→  );
+   707→  const [settingsOpen, setSettingsOpen] = useState(false);
+   708→  const [sortKey, setSortKey] = useState<SortKey>("confidence");
+   709→  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+   710→  const [page, setPage] = useState(1);
+   711→  const reqId = useRef(0);
+   712→  const [miniTf, setMiniTf] = useState<MiniTf>("D");
+   713→  const [watchState, setWatchState] = useState<
+   714→    Record<string, "pending" | "added" | "error">
+   715→  >({});
+   716→  const [watchMsg, setWatchMsg] = useState<string | null>(null);
+   717→
+   718→  const addToWatchlist = useCallback(
+   719→    async (
+   720→      sym: string,
+   721→      direction: string,
+   722→      entry: number | null,
+   723→      stop: number | null,
+   724→    ) => {
+   725→      setWatchState((s) => ({ ...s, [sym]: "pending" }));
+   726→      try {
+   727→        const r = await api.addWatch({
+   728→          symbol: sym,
+   729→          direction:
+   730→            direction === "LONG" || direction === "SHORT" ? direction : "WATCH",
+   731→          entry_price: entry,
+   732→          stop_loss: stop,
+   733→        });
+   734→        if (r.ok) {
+   735→          setWatchState((s) => ({ ...s, [sym]: "added" }));
+   736→          setWatchMsg(`${sym} added to the watchlist.`);
+   737→        } else {
+   738→          setWatchState((s) => ({ ...s, [sym]: "error" }));
+   739→          setWatchMsg(`${sym}: ${r.error ?? "failed to add"}`);
+   740→        }
+   741→      } catch (err) {
+   742→        setWatchState((s) => ({ ...s, [sym]: "error" }));
+   743→        setWatchMsg(
+   744→          `${sym}: ${err instanceof Error ? err.message : "failed to add"}`,
+   745→        );
+   746→      }
+   747→    },
+   748→    [],
+   749→  );
+   750→
+   751→  const load = useCallback(async () => {
+   752→    const id = ++reqId.current;
+   753→    try {
+   754→      const data = await api.coins();
+   755→      if (id !== reqId.current) return;
+   756→      setCoins(data.coins);
+   757→      // Do NOT reset the page on refresh — a user on page 3 pressing
+   758→      // Refresh should stay where they are. The clamp effect below keeps
+   759→      // the index valid when filters shrink the row count.
+   760→      setError(null);
+   761→    } catch (err) {
+   762→      if (id !== reqId.current) return;
+   763→      setError(err instanceof ApiError ? err.message : "Failed to load coins");
+   764→    } finally {
+   765→      if (id === reqId.current) setLoading(false);
+   766→    }
+   767→  }, []);
+   768→
+   769→  // Manual refresh shows the skeleton again (event handler, not an effect).
+   770→  const refresh = () => {
+   771→    setLoading(true);
+   772→    void load();
+   773→  };
+   774→
+   775→  useEffect(() => {
+   776→    // Defer the initial fetch to a macrotask so the effect body stays
+   777→    // setState-free (react-hooks/set-state-in-effect).
+   778→    const t = setTimeout(() => void load(), 0);
+   779→    return () => clearTimeout(t);
+   780→  }, [load]);
+   781→
+   782→  // Restore persisted settings AFTER hydration (deferred one tick) so the
+   783→  // server-rendered markup always matches the client's first render.
+   784→  useEffect(() => {
+   785→    const t = setTimeout(() => {
+   786→      const th = sanitizeThresholds(loadJson(STORAGE_KEYS.thresholds));
+   787→      setThresholds(th);
+   788→      setVisibleCols(sanitizeColumns(loadJson(STORAGE_KEYS.columns)));
+   789→      setPresets(sanitizePresets(loadJson(STORAGE_KEYS.presets)));
+   790→    }, 0);
+   791→    return () => clearTimeout(t);
+   792→  }, []);
+   793→
+   794→  // ====== Derived data ====== //
+   795→
+   796→  const volumeMedian = useMemo(
+   797→    () => medianOf(coins.map((c) => c.volume_24h ?? 0)),
+   798→    [coins],
+   799→  );
+   800→
+   801→  const avail = useMemo(
+   802→    () => ({
+   803→      rvol: coins.filter((c) => c.rvol != null).length,
+   804→      oi: coins.filter((c) => c.oi_change_pct != null).length,
+   805→      atr: coins.filter((c) => c.atr_pct != null).length,
+   806→      breakout: coins.filter((c) => breakoutLabel(c) === "BREAKOUT").length,
+   807→      breakdown: coins.filter((c) => breakoutLabel(c) === "BREAKDOWN").length,
+   808→    }),
+   809→    [coins],
+   810→  );
+   811→
+   812→  const filtered = useMemo(() => {
+   813→    let list = coins;
+   814→
+   815→    const q = query.trim().toUpperCase();
+   816→    if (q) {
+   817→      list = list.filter(
+   818→        (c) =>
+   819→          baseSymbol(c.symbol).includes(q) ||
+   820→          (c.name ?? "").toUpperCase().includes(q),
+   821→      );
+   822→    }
+   823→
+   824→    if (selected.length > 0) {
+   825→      const preds = selected.map((k) => makePredicate(k, thresholds, volumeMedian));
+   826→      list = list.filter((c) =>
+   827→        combine === "AND"
+   828→          ? preds.every((p) => p(c))
+   829→          : preds.some((p) => p(c)),
+   830→      );
+   831→    }
+   832→
+   833→    return list;
+   834→  }, [coins, query, selected, combine, thresholds, volumeMedian]);
+   835→
+   836→  const sorted = useMemo(() => {
+   837→    const list = [...filtered];
+   838→    list.sort((a, b) => {
+   839→      if (sortKey === "symbol") {
+   840→        const r = baseSymbol(a.symbol).localeCompare(baseSymbol(b.symbol));
+   841→        return sortDir === "asc" ? r : -r;
+   842→      }
+   843→      const av = sortValue(a, sortKey);
+   844→      const bv = sortValue(b, sortKey);
+   845→      // Nulls always sort LAST, regardless of direction.
+   846→      if (av == null && bv == null) return 0;
+   847→      if (av == null) return 1;
+   848→      if (bv == null) return -1;
+   849→      return sortDir === "asc"
+   850→        ? (av as number) - (bv as number)
+   851→        : (bv as number) - (av as number);
+   852→    });
+   853→    return list;
+   854→  }, [filtered, sortKey, sortDir]);
+   855→
+   856→  const pageSize = thresholds.pageSize;
+   857→  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
+   858→  const safePage = Math.min(page, pageCount);
+   859→  const rangeStart = (safePage - 1) * pageSize;
+   860→  const rangeEnd = Math.min(rangeStart + pageSize, sorted.length);
+   861→  const paged = useMemo(
+   862→    () => sorted.slice(rangeStart, rangeEnd),
+   863→    [sorted, rangeStart, rangeEnd],
+   864→  );
+   865→  // All pagination controls operate on safePage (not the raw `page` state),
+   866→  // so a stale index after a filter change can never consume a click —
+   867→  // no clamp effect is needed.
+   868→
+   869→  const globalStats = useMemo(() => computeStats(coins), [coins]);
+   870→  const filteredStats = useMemo(() => computeStats(filtered), [filtered]);
+   871→  const filtersActive = selected.length > 0 || query.trim().length > 0;
+   872→
+   873→  const emptyState = useMemo(() => {
+   874→    if (coins.length === 0) {
+   875→      return {
+   876→        title: "Scanner database is empty",
+   877→        message:
+   878→          "No coins have been stored yet — trigger a scan from the Dashboard to populate the universe.",
+   879→      };
+   880→    }
+   881→    if (selected.length === 1 && selected[0] === "watch-only") {
+   882→      return {
+   883→        title: "No watch-state rows",
+   884→        message:
+   885→          "Watch-state tracking arrives in a later stage — every stored row currently carries a LONG/SHORT decision.",
+   886→      };
+   887→    }
+   888→    const notes: string[] = [];
+   889→    if (selected.includes("high-rvol") && avail.rvol === 0) notes.push("RVOL");
+   890→    if (selected.includes("high-oi") && avail.oi === 0) notes.push("OI change");
+   891→    if (selected.includes("high-volatility") && avail.atr === 0) notes.push("ATR %");
+   892→    if (
+   893→      (selected.includes("breakout") || selected.includes("breakdown")) &&
+   894→      avail.breakout === 0 &&
+   895→      avail.breakdown === 0
+   896→    )
+   897→      notes.push("Breakout flags");
+   898→    const filterPart =
+   899→      selected.length > 0
+   900→        ? "No coins match the active filters. Try clearing filters or loosening thresholds in Filter Settings."
+   901→        : "No coins match your search query.";
+   902→    const dataPart =
+   903→      notes.length > 0
+   904→        ? ` ${notes.join(", ")} ${notes.length === 1 ? "is" : "are"} not populated yet — ${notes.length === 1 ? "this field becomes" : "these fields become"} available after the DB metrics migration.`
+   905→        : "";
+   906→    return { title: "No matching coins", message: filterPart + dataPart };
+   907→  }, [coins.length, selected, avail]);
+   908→
+   909→  // ====== Handlers ====== //
+   910→
+   911→  const toggleSort = (key: SortKey) => {
+   912→    setPage(1);
+   913→    if (sortKey === key) {
+   914→      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+   915→    } else {
+   916→      setSortKey(key);
+   917→      setSortDir("desc");
+   918→    }
+   919→  };
+   920→
+   921→  const toggleChip = (key: FilterKey) => {
+   922→    setPage(1);
+   923→    if (key === "all") {
+   924→      setSelected([]);
+   925→      return;
+   926→    }
+   927→    setSelected((prev) =>
+   928→      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+   929→    );
+   930→  };
+   931→
+   932→  const changeCombine = (mode: CombineMode) => {
+   933→    setPage(1);
+   934→    setCombine(mode);
+   935→  };
+   936→
+   937→  const clearFilters = () => {
+   938→    setPage(1);
+   939→    setSelected([]);
+   940→    setQuery("");
+   941→  };
+   942→
+   943→  const patchThresholds = (patch: Partial<Thresholds>) => {
+   944→    setPage(1);
+   945→    setThresholds((prev) => {
+   946→      const next = { ...prev, ...patch };
+   947→      saveJson(STORAGE_KEYS.thresholds, next);
+   948→      return next;
+   949→    });
+   950→  };
+   951→
+   952→  const resetThresholds = () => {
+   953→    setPage(1);
+   954→    setThresholds(DEFAULT_THRESHOLDS);
+   955→    saveJson(STORAGE_KEYS.thresholds, DEFAULT_THRESHOLDS);
+   956→  };
+   957→
+   958→  const toggleColumn = (key: ColumnKey) => {
+   959→    setVisibleCols((prev) => {
+   960→      const next = { ...prev, [key]: !prev[key] };
+   961→      saveJson(STORAGE_KEYS.columns, next);
+   962→      return next;
+   963→    });
+   964→  };
+   965→
+   966→  const savePreset = () => {
+   967→    const name = presetName.trim();
+   968→    if (!name) return;
+   969→    const preset: ScannerPreset = {
+   970→      id: newPresetId(),
+   971→      name,
+   972→      chips: [...selected],
+   973→      thresholds,
+   974→      combine,
+   975→    };
+   976→    setPresets((prev) => {
+   977→      const next = [...prev, preset];
+   978→      saveJson(STORAGE_KEYS.presets, next);
+   979→      return next;
+   980→    });
+   981→    setPresetName("");
+   982→  };
+   983→
+   984→  const applyPreset = (p: ScannerPreset) => {
+   985→    setPage(1);
+   986→    setSelected(p.chips.filter((k) => k !== "all"));
+   987→    setThresholds(p.thresholds);
+   988→    setCombine(p.combine);
+   989→  };
+   990→
+   991→  const deletePreset = (id: string) => {
+   992→    setPresets((prev) => {
+   993→      const next = prev.filter((p) => p.id !== id);
+   994→      saveJson(STORAGE_KEYS.presets, next);
+   995→      return next;
+   996→    });
+   997→  };
+   998→
+   999→  // ====== Render helpers ====== //
+  1000→
+  1001→  const renderCell = (c: CoinRow, key: ColumnKey) => {
+  1002→    switch (key) {
+  1003→      case "price": {
+  1004→        const price = c.price ?? c.entry_price ?? null;
+  1005→        return price != null ? `$${formatPrice(price)}` : "—";
+  1006→      }
+  1007→      case "change_24h":
+  1008→        return <ChangeText value={c.change_24h} />;
+  1009→      case "volume":
+  1010→        return formatCompactUsd(c.volume_24h);
+  1011→      case "vs_btc":
+  1012→        return <ChangeText value={c.vs_btc} />;
+  1013→      case "rvol":
+  1014→        return c.rvol != null ? c.rvol.toFixed(2) : "—";
+  1015→      case "atr_pct":
+  1016→        return c.atr_pct != null ? `${c.atr_pct.toFixed(2)}%` : "—";
+  1017→      case "oi_change_pct":
+  1018→        return <ChangeText value={c.oi_change_pct} />;
+  1019→      case "rsi":
+  1020→        return <RsiCell value={c.rsi_1h} />;
+  1021→      case "adx":
+  1022→        return c.adx != null ? c.adx.toFixed(1) : "—";
+  1023→      case "confidence":
+  1024→        return <ConfidenceBar value={c.confidence} />;
+  1025→      default:
+  1026→        return null;
+  1027→    }
+  1028→  };
+  1029→
+  1030→  const activeColumns = COLUMN_DEFS.filter((col) => visibleCols[col.key]);
+  1031→  const activeFilterDefs = FILTER_DEFS.filter((f) => f.key !== "all");
+  1032→
+  1033→  return (
+  1034→    <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+  1035→      {/* Heading */}
+  1036→      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  1037→        <div>
+  1038→          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight sm:text-2xl">
+  1039→            <Radar className="size-5 text-primary" aria-hidden="true" />
+  1040→            Coin Scanner
+  1041→          </h1>
+  1042→          <p className="mt-1 text-sm text-muted-foreground">
+  1043→            Multi-timeframe technical scan across the top market-cap universe.
+  1044→          </p>
+  1045→        </div>
+  1046→        <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+  1047→          <RefreshCw
+  1048→            className={cn("size-3.5", loading && "animate-spin")}
+  1049→            aria-hidden="true"
+  1050→          />
+  1051→          Refresh
+  1052→        </Button>
+  1053→      </div>
+  1054→
+  1055→      {/* Stat row */}
+  1056→      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+  1057→        <MiniStat
+  1058→          label="Total"
+  1059→          value={String(globalStats.total)}
+  1060→          filteredValue={String(filteredStats.total)}
+  1061→          showFiltered={filtersActive}
+  1062→        />
+  1063→        <MiniStat
+  1064→          label="Longs"
+  1065→          value={String(globalStats.longs)}
+  1066→          valueClass="text-long"
+  1067→          filteredValue={String(filteredStats.longs)}
+  1068→          showFiltered={filtersActive}
+  1069→        />
+  1070→        <MiniStat
+  1071→          label="Shorts"
+  1072→          value={String(globalStats.shorts)}
+  1073→          valueClass="text-short"
+  1074→          filteredValue={String(filteredStats.shorts)}
+  1075→          showFiltered={filtersActive}
+  1076→        />
+  1077→        <MiniStat
+  1078→          label="Avg Conf."
+  1079→          value={`${globalStats.avgConf.toFixed(0)}%`}
+  1080→          filteredValue={`${filteredStats.avgConf.toFixed(0)}%`}
+  1081→          showFiltered={filtersActive}
+  1082→        />
+  1083→      </div>
+  1084→
+  1085→      {/* Controls */}
+  1086→      <Card className="mt-4">
+  1087→        <CardHeader className="gap-3 border-b px-4 py-3">
+  1088→          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+  1089→            <CardTitle className="text-sm">Filters</CardTitle>
+  1090→            <div className="flex flex-wrap items-center gap-2">
+  1091→              <div className="relative w-full sm:w-56">
+  1092→                <Search
+  1093→                  className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+  1094→                  aria-hidden="true"
+  1095→                />
+  1096→                <Input
+  1097→                  value={query}
+  1098→                  onChange={(e) => {
+  1099→                    setPage(1);
+  1100→                    setQuery(e.target.value);
+  1101→                  }}
+  1102→                  placeholder="Search symbol or name…"
+  1103→                  className="h-9 pl-8"
+  1104→                  aria-label="Search coins by symbol or name"
+  1105→                />
+  1106→              </div>
+  1107→              <Button
+  1108→                variant="outline"
+  1109→                size="sm"
+  1110→                className="h-9"
+  1111→                onClick={clearFilters}
+  1112→                disabled={!filtersActive}
+  1113→                title="Reset chips to All and clear the search (thresholds are kept)"
+  1114→              >
+  1115→                <RotateCcw className="size-3.5" aria-hidden="true" />
+  1116→                Clear Filters
+  1117→              </Button>
+  1118→              <MiniTfToggle value={miniTf} onChange={setMiniTf} />
+  1119→              {/* Column visibility */}
+  1120→              <Popover>
+  1121→                <PopoverTrigger asChild>
+  1122→                  <Button variant="outline" size="sm" className="h-9">
+  1123→                    <Columns3 className="size-3.5" aria-hidden="true" />
+  1124→                    Columns
+  1125→                  </Button>
+  1126→                </PopoverTrigger>
+  1127→                <PopoverContent
+  1128→                  align="end"
+  1129→                  className="w-60 max-h-80 overflow-y-auto custom-scroll p-3"
+  1130→                >
+  1131→                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+  1132→                    Visible columns
+  1133→                  </p>
+  1134→                  <div className="space-y-1.5">
+  1135→                    {COLUMN_DEFS.map((col) => (
+  1136→                      <label
+  1137→                        key={col.key}
+  1138→                        htmlFor={`col-${col.key}`}
+  1139→                        className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-accent"
+  1140→                      >
+  1141→                        <Checkbox
+  1142→                          id={`col-${col.key}`}
+  1143→                          checked={visibleCols[col.key]}
+  1144→                          onCheckedChange={() => toggleColumn(col.key)}
+  1145→                          aria-label={`Toggle ${col.label} column`}
+  1146→                        />
+  1147→                        <span>{col.label}</span>
+  1148→                      </label>
+  1149→                    ))}
+  1150→                  </div>
+  1151→                  <p className="mt-2 border-t border-border pt-2 text-[10px] text-muted-foreground">
+  1152→                    Symbol and Signal columns are always visible. Some columns
+  1153→                    are still hidden on small screens.
+  1154→                  </p>
+  1155→                </PopoverContent>
+  1156→              </Popover>
+  1157→            </div>
+  1158→          </div>
+  1159→
+  1160→          {/* Filter chips + combine mode */}
+  1161→          <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+  1162→            <div className="flex flex-wrap items-center gap-2">
+  1163→              <Button
+  1164→                variant={selected.length === 0 ? "default" : "outline"}
+  1165→                size="sm"
+  1166→                onClick={() => toggleChip("all")}
+  1167→                title={FILTER_DEFS[0].hint}
+  1168→                className="h-8"
+  1169→                aria-pressed={selected.length === 0}
+  1170→              >
+  1171→                {FILTER_DEFS[0].label}
+  1172→              </Button>
+  1173→              {activeFilterDefs.map((f) => {
+  1174→                const active = selected.includes(f.key);
+  1175→                return (
+  1176→                  <Button
+  1177→                    key={f.key}
+  1178→                    variant={active ? "default" : "outline"}
+  1179→                    size="sm"
+  1180→                    onClick={() => toggleChip(f.key)}
+  1181→                    title={f.hint}
+  1182→                    className="h-8"
+  1183→                    aria-pressed={active}
+  1184→                  >
+  1185→                    {f.label}
+  1186→                    {f.availKey && (
+  1187→                      <span
+  1188→                        className={cn(
+  1189→                          "ml-1 rounded px-1 text-[9px] font-medium",
+  1190→                          active
+  1191→                            ? "bg-primary-foreground/20 text-primary-foreground"
+  1192→                            : "bg-secondary text-muted-foreground",
+  1193→                        )}
+  1194→                        title={`Rows carrying this field: ${avail[f.availKey]}`}
+  1195→                      >
+  1196→                        ({avail[f.availKey]})
+  1197→                      </span>
+  1198→                    )}
+  1199→                  </Button>
+  1200→                );
+  1201→              })}
+  1202→            </div>
+  1203→            <div className="flex items-center gap-3">
+  1204→              <CombineToggle value={combine} onChange={changeCombine} />
+  1205→              <span className="text-xs text-muted-foreground">
+  1206→                {filtered.length} of {coins.length} coins
+  1207→              </span>
+  1208→            </div>
+  1209→          </div>
+  1210→
+  1211→          {/* Settings + presets */}
+  1212→          <Collapsible open={settingsOpen} onOpenChange={setSettingsOpen}>
+  1213→            <CollapsibleTrigger asChild>
+  1214→              <Button
+  1215→                variant="ghost"
+  1216→                size="sm"
+  1217→                className="-ml-2 h-8 gap-1.5 text-muted-foreground"
+  1218→                aria-expanded={settingsOpen}
+  1219→              >
+  1220→                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+  1221→                Filter Settings
+  1222→                <ChevronDown
+  1223→                  className={cn(
+  1224→                    "size-3.5 transition-transform",
+  1225→                    settingsOpen && "rotate-180",
+  1226→                  )}
+  1227→                  aria-hidden="true"
+  1228→                />
+  1229→              </Button>
+  1230→            </CollapsibleTrigger>
+  1231→            <CollapsibleContent className="pt-2">
+  1232→              <div className="rounded-md border border-border bg-secondary/30 p-3">
+  1233→                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+  1234→                  <ThresholdField
+  1235→                    id="th-vs-btc"
+  1236→                    label="Strong vs BTC > %"
+  1237→                    value={thresholds.vsBtc}
+  1238→                    step={0.5}
+  1239→                    onChange={(n) => patchThresholds({ vsBtc: n })}
+  1240→                    hint="Coin 24h change minus BTC 24h change"
+  1241→                  />
+  1242→                  <ThresholdField
+  1243→                    id="th-volume"
+  1244→                    label="High Volume × median"
+  1245→                    value={thresholds.volumeFactor}
+  1246→                    step={0.1}
+  1247→                    min={0.1}
+  1248→                    onChange={(n) => patchThresholds({ volumeFactor: n })}
+  1249→                    hint={`Median 24h volume: ${formatCompactUsd(volumeMedian)}`}
+  1250→                  />
+  1251→                  <ThresholdField
+  1252→                    id="th-rvol"
+  1253→                    label="RVOL ≥"
+  1254→                    value={thresholds.rvol}
+  1255→                    step={0.1}
+  1256→                    min={0.1}
+  1257→                    onChange={(n) => patchThresholds({ rvol: n })}
+  1258→                    hint="Relative volume (nulls excluded)"
+  1259→                  />
+  1260→                  <ThresholdField
+  1261→                    id="th-oi"
+  1262→                    label="|OI change| ≥ %"
+  1263→                    value={thresholds.oi}
+  1264→                    step={1}
+  1265→                    onChange={(n) => patchThresholds({ oi: n })}
+  1266→                    hint="Absolute 24h open-interest change (nulls excluded)"
+  1267→                  />
+  1268→                  <ThresholdField
+  1269→                    id="th-liquidity"
+  1270→                    label="Liquidity ≥ $"
+  1271→                    value={thresholds.liquidity}
+  1272→                    step={1_000_000}
+  1273→                    onChange={(n) => patchThresholds({ liquidity: n })}
+  1274→                    hint="Falls back to 24h volume when order-book depth is missing"
+  1275→                  />
+  1276→                  <ThresholdField
+  1277→                    id="th-atr"
+  1278→                    label="ATR % ≥"
+  1279→                    value={thresholds.atrPct}
+  1280→                    step={0.5}
+  1281→                    onChange={(n) => patchThresholds({ atrPct: n })}
+  1282→                    hint="ATR / price (nulls excluded)"
+  1283→                  />
+  1284→                  <ThresholdField
+  1285→                    id="th-opportunity"
+  1286→                    label="Opportunity score ≥"
+  1287→                    value={thresholds.opportunity}
+  1288→                    step={5}
+  1289→                    onChange={(n) => patchThresholds({ opportunity: n })}
+  1290→                    hint="max(long score, short score)"
+  1291→                  />
+  1292→                  <div className="space-y-1">
+  1293→                    <label
+  1294→                      htmlFor="th-page-size"
+  1295→                      className="block text-[11px] font-medium text-muted-foreground"
+  1296→                    >
+  1297→                      Rows per page
+  1298→                    </label>
+  1299→                    <Select
+  1300→                      value={String(thresholds.pageSize)}
+  1301→                      onValueChange={(v) =>
+  1302→                        patchThresholds({ pageSize: Number(v) })
+  1303→                      }
+  1304→                    >
+  1305→                      <SelectTrigger
+  1306→                        id="th-page-size"
+  1307→                        className="h-8 w-full"
+  1308→                        aria-label="Rows per page"
+  1309→                      >
+  1310→                        <SelectValue />
+  1311→                      </SelectTrigger>
+  1312→                      <SelectContent>
+  1313→                        {PAGE_SIZES.map((s) => (
+  1314→                          <SelectItem key={s} value={String(s)}>
+  1315→                            {s} rows
+  1316→                          </SelectItem>
+  1317→                        ))}
+  1318→                      </SelectContent>
+  1319→                    </Select>
+  1320→                    <p className="text-[10px] text-muted-foreground">
+  1321→                      Persisted with the other settings
+  1322→                    </p>
+  1323→                  </div>
+  1324→                </div>
+  1325→                <div className="mt-3 flex flex-wrap items-center gap-2">
+  1326→                  <Button
+  1327→                    variant="outline"
+  1328→                    size="sm"
+  1329→                    className="h-7"
+  1330→                    onClick={resetThresholds}
+  1331→                  >
+  1332→                    <RotateCcw className="size-3" aria-hidden="true" />
+  1333→                    Reset to defaults
+  1334→                  </Button>
+  1335→                </div>
+  1336→
+  1337→                {/* Presets */}
+  1338→                <div className="mt-3 border-t border-border pt-3">
+  1339→                  <p className="mb-2 text-[11px] font-medium text-muted-foreground">
+  1340→                    Presets — capture the active chips, thresholds and combine
+  1341→                    mode
+  1342→                  </p>
+  1343→                  <div className="flex flex-wrap items-center gap-2">
+  1344→                    <Input
+  1345→                      value={presetName}
+  1346→                      onChange={(e) => setPresetName(e.target.value)}
+  1347→                      placeholder="Preset name"
+  1348→                      className="h-8 w-44"
+  1349→                      aria-label="Preset name"
+  1350→                      maxLength={40}
+  1351→                    />
+  1352→                    <Button
+  1353→                      variant="outline"
+  1354→                      size="sm"
+  1355→                      className="h-8"
+  1356→                      onClick={savePreset}
+  1357→                      disabled={!presetName.trim()}
+  1358→                    >
+  1359→                      <Save className="size-3.5" aria-hidden="true" />
+  1360→                      Save
+  1361→                    </Button>
+  1362→                    {presets.length > 0 && (
+  1363→                      <div className="flex flex-wrap items-center gap-1.5">
+  1364→                        {presets.map((p) => (
+  1365→                          <span
+  1366→                            key={p.id}
+  1367→                            className="inline-flex items-center overflow-hidden rounded-md border border-border"
+  1368→                          >
+  1369→                            <button
+  1370→                              type="button"
+  1371→                              onClick={() => applyPreset(p)}
+  1372→                              title={`Apply preset "${p.name}" (${p.chips.length} filter${p.chips.length === 1 ? "" : "s"}, ${p.combine})`}
+  1373→                              className="h-7 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+  1374→                            >
+  1375→                              {p.name}
+  1376→                            </button>
+  1377→                            <button
+  1378→                              type="button"
+  1379→                              onClick={() => deletePreset(p.id)}
+  1380→                              aria-label={`Delete preset ${p.name}`}
+  1381→                              className="flex h-7 w-6 items-center justify-center border-l border-border text-muted-foreground transition-colors hover:bg-accent hover:text-short"
+  1382→                            >
+  1383→                              <X className="size-3" aria-hidden="true" />
+  1384→                            </button>
+  1385→                          </span>
+  1386→                        ))}
+  1387→                      </div>
+  1388→                    )}
+  1389→                  </div>
+  1390→                </div>
+  1391→              </div>
+  1392→            </CollapsibleContent>
+  1393→          </Collapsible>
+  1394→        </CardHeader>
+  1395→        <CardContent className="p-0">
+  1396→          {watchMsg && (
+  1397→            <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs">
+  1398→              <span className="min-w-0 flex-1 truncate" role="status">
+  1399→                {watchMsg}
+  1400→              </span>
+  1401→              <button
+  1402→                type="button"
+  1403→                onClick={() => setWatchMsg(null)}
+  1404→                aria-label="Dismiss message"
+  1405→                className="text-muted-foreground hover:text-foreground"
+  1406→              >
+  1407→                <X className="size-3.5" aria-hidden="true" />
+  1408→              </button>
+  1409→            </div>
+  1410→          )}
+  1411→          {loading ? (
+  1412→            <div className="space-y-2 p-4">
+  1413→              {Array.from({ length: 8 }).map((_, i) => (
+  1414→                <Skeleton key={i} className="h-10 w-full" />
+  1415→              ))}
+  1416→            </div>
+  1417→          ) : error ? (
+  1418→            <div className="p-4">
+  1419→              <ErrorState message={error} onRetry={refresh} />
+  1420→            </div>
+  1421→          ) : sorted.length === 0 ? (
+  1422→            <EmptyState
+  1423→              title={emptyState.title}
+  1424→              message={emptyState.message}
+  1425→              className="mx-4 my-6"
+  1426→              icon={<Radar className="size-6" />}
+  1427→            />
+  1428→          ) : (
+  1429→            <>
+  1430→              <div className="max-h-[70vh] overflow-y-auto custom-scroll">
+  1431→                <Table>
+  1432→                  <TableHeader className="sticky top-0 z-10 bg-card">
+  1433→                    <TableRow className="hover:bg-transparent">
+  1434→                      <TableHead className="w-[200px]">
+  1435→                        <SortHeader
+  1436→                          label="Symbol"
+  1437→                          sort="symbol"
+  1438→                          sortKey={sortKey}
+  1439→                          sortDir={sortDir}
+  1440→                          onSort={toggleSort}
+  1441→                        />
+  1442→                      </TableHead>
+  1443→                      {activeColumns.map((col) => (
+  1444→                        <TableHead
+  1445→                          key={col.key}
+  1446→                          className={cn("text-right", col.responsive)}
+  1447→                        >
+  1448→                          <SortHeader
+  1449→                            label={col.label}
+  1450→                            sort={col.sortKey}
+  1451→                            sortKey={col.sortKey as SortKey}
+  1452→                            sortDir={sortDir}
+  1453→                            onSort={toggleSort}
+  1454→                            title={col.hint}
+  1455→                          />
+  1456→                        </TableHead>
+  1457→                      ))}
+  1458→                      <TableHead>Signal</TableHead>
+  1459→                    </TableRow>
+  1460→                  </TableHeader>
+  1461→                  <TableBody>
+  1462→                    {paged.map((coin) => {
+  1463→                      const sym = baseSymbol(coin.symbol);
+  1464→                      const href = `/coin/${encodeURIComponent(sym)}`;
+  1465→                      const bl = breakoutLabel(coin);
+  1466→                      return (
+  1467→                        <TableRow
+  1468→                          key={`${coin.symbol}-${coin.created_at}`}
+  1469→                          className="cursor-pointer"
+  1470→                          onClick={() => router.push(href)}
+  1471→                        >
+  1472→                          <TableCell className="font-medium">
+  1473→                            <div className="flex items-center gap-2">
+  1474→                              <span
+  1475→                                className="hidden w-[96px] shrink-0 sm:block"
+  1476→                                onClick={(e) => e.stopPropagation()}
+  1477→                              >
+  1478→                                <MiniCandles symbol={sym} tf={miniTf} height={26} />
+  1479→                              </span>
+  1480→                              <span className="min-w-0">
+  1481→                                <Link
+  1482→                                  href={href}
+  1483→                                  onClick={(e) => e.stopPropagation()}
+  1484→                                  className="hover:underline"
+  1485→                                >
+  1486→                                  {sym}
+  1487→                                </Link>
+  1488→                                {coin.signal_strength && (
+  1489→                                  <span className="ml-1 text-[10px] text-muted-foreground">
+  1490→                                    {coin.signal_strength}
+  1491→                                  </span>
+  1492→                                )}
+  1493→                              </span>
+  1494→                            </div>
+  1495→                          </TableCell>
+  1496→                          {activeColumns.map((col) => (
+  1497→                            <TableCell
+  1498→                              key={col.key}
+  1499→                              className={cn(
+  1500→                                "text-right font-mono tabular-nums",
+  1501→                                col.responsive,
+  1502→                              )}
+  1503→                            >
+  1504→                              {renderCell(coin, col.key)}
+  1505→                            </TableCell>
+  1506→                          ))}
+  1507→                          <TableCell>
+  1508→                            <div className="flex items-center gap-1.5">
+  1509→                              <DirectionBadge direction={coin.direction} />
+  1510→                              {bl && (
+  1511→                                <span
+  1512→                                  className={cn(
+  1513→                                    "rounded bg-secondary px-1 py-0 text-[9px] font-semibold uppercase",
+  1514→                                    bl === "BREAKOUT"
+  1515→                                      ? "text-long"
+  1516→                                      : "text-short",
+  1517→                                  )}
+  1518→                                  title={`Scanner flag: ${bl}`}
+  1519→                                >
+  1520→                                  {bl}
+  1521→                                </span>
+  1522→                              )}
+  1523→                              <button
+  1524→                                type="button"
+  1525→                                disabled={
+  1526→                                  watchState[sym] === "pending" ||
+  1527→                                  watchState[sym] === "added"
+  1528→                                }
+  1529→                                onClick={(e) => {
+  1530→                                  e.stopPropagation();
+  1531→                                  void addToWatchlist(
+  1532→                                    sym,
+  1533→                                    coin.direction,
+  1534→                                    coin.entry_price,
+  1535→                                    coin.stop_loss,
+  1536→                                  );
+  1537→                                }}
+  1538→                                title={
+  1539→                                  watchState[sym] === "added"
+  1540→                                    ? "Added to watchlist"
+  1541→                                    : "Add to watchlist (with entry/stop levels)"
+  1542→                                }
+  1543→                                aria-label={`Add ${sym} to watchlist`}
+  1544→                                className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-long"
+  1545→                              >
+  1546→                                <Star
+  1547→                                  className={cn(
+  1548→                                    "size-3.5",
+  1549→                                    watchState[sym] === "added" && "fill-long text-long",
+  1550→                                    watchState[sym] === "error" && "text-short",
+  1551→                                  )}
+  1552→                                  aria-hidden="true"
+  1553→                                />
+  1554→                              </button>
+  1555→                            </div>
+  1556→                          </TableCell>
+  1557→                        </TableRow>
+  1558→                      );
+  1559→                    })}
+  1560→                  </TableBody>
+  1561→                </Table>
+  1562→              </div>
+  1563→
+  1564→              {/* Pagination */}
+  1565→              <div className="flex flex-col items-center justify-between gap-2 border-t border-border px-4 py-3 sm:flex-row">
+  1566→                <p className="text-xs text-muted-foreground" aria-live="polite">
+  1567→                  Page {safePage} of {pageCount} · showing{" "}
+  1568→                  {sorted.length === 0 ? 0 : rangeStart + 1}–{rangeEnd} of{" "}
+  1569→                  {sorted.length}
+  1570→                </p>
+  1571→                <div className="flex items-center gap-1">
+  1572→                  <Button
+  1573→                    variant="outline"
+  1574→                    size="sm"
+  1575→                    className="h-8"
+  1576→                    onClick={() => setPage(Math.max(1, safePage - 1))}
+  1577→                    disabled={safePage <= 1}
+  1578→                    aria-label="Previous page"
+  1579→                  >
+  1580→                    <ChevronLeft className="size-3.5" aria-hidden="true" />
+  1581→                    Prev
+  1582→                  </Button>
+  1583→                  <Button
+  1584→                    variant="outline"
+  1585→                    size="sm"
+  1586→                    className="h-8"
+  1587→                    onClick={() => setPage(Math.min(pageCount, safePage + 1))}
+  1588→                    disabled={safePage >= pageCount}
+  1589→                    aria-label="Next page"
+  1590→                  >
+  1591→                    Next
+  1592→                    <ChevronRight className="size-3.5" aria-hidden="true" />
+  1593→                  </Button>
+  1594→                </div>
+  1595→              </div>
+  1596→            </>
+  1597→          )}
+  1598→        </CardContent>
+  1599→      </Card>
+  1600→
+  1601→      <p className="mt-3 text-center text-xs text-muted-foreground">
+  1602→        Click any row to view the full multi-timeframe analysis for that coin.
+  1603→        The mini chart (1D/1W) links to the same chart. The star adds the coin
+  1604→        to your watchlist. Metric fields marked — are not populated yet (metrics
+  1605→        migration pending).
+  1606→      </p>
+  1607→    </div>
+  1608→  );
+  1609→}
+  1610→

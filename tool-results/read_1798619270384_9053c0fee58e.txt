@@ -1,0 +1,783 @@
+     1→-- ============================================================
+     2→-- MarketPlus V2 — PHASE 2 CONSOLIDATED APPLY (rev.2, 2026-12-28)
+     3→-- FIX: profiles table now created BEFORE is_admin() (42P01 fixed)
+     4→-- HOW TO APPLY: Supabase Dashboard > SQL Editor > New query > paste
+     5→-- this whole file > Run. Idempotent: safe to run twice (or after a
+     6→-- failed run). Does NOT delete or modify any existing row.
+     7→-- ============================================================
+     8→
+     9→-- ====================== 0001_baseline_existing_schema.sql ======================
+    10→-- ============================================================
+    11→-- MarketPlus V2 — Migration 0001
+    12→-- BASELINE: existing 8 tables (idempotent re-create)
+    13→-- Purpose: any fresh environment can rebuild the CURRENT state
+    14→--          before V2 extensions are applied. NO data is removed.
+    15→-- Reversible: DOWN = drop the 8 tables (documented at bottom).
+    16→-- ============================================================
+    17→create extension if not exists "uuid-ossp";
+    18→
+    19→-- ---------- 1. COINS ----------
+    20→create table if not exists coins (
+    21→  id bigserial primary key,
+    22→  symbol text not null unique,
+    23→  name text,
+    24→  market_cap double precision,
+    25→  current_price double precision,
+    26→  volume_24h double precision,
+    27→  price_change_24h double precision,
+    28→  updated_at timestamptz default now()
+    29→);
+    30→create index if not exists idx_coins_symbol on coins(symbol);
+    31→create index if not exists idx_coins_updated on coins(updated_at desc);
+    32→
+    33→-- ---------- 2. OHLCV ----------
+    34→create table if not exists ohlcv (
+    35→  id bigserial primary key,
+    36→  symbol text not null,
+    37→  timeframe text not null,
+    38→  timestamp bigint not null,
+    39→  open double precision,
+    40→  high double precision,
+    41→  low double precision,
+    42→  close double precision,
+    43→  volume double precision,
+    44→  unique(symbol, timeframe, timestamp)
+    45→);
+    46→create index if not exists idx_ohlcv_symbol_tf on ohlcv(symbol, timeframe, timestamp desc);
+    47→
+    48→-- ---------- 3. SIGNALS ----------
+    49→create table if not exists signals (
+    50→  id bigserial primary key,
+    51→  symbol text not null,
+    52→  direction text not null check (direction in ('LONG','SHORT','NEUTRAL')),
+    53→  entry_price double precision,
+    54→  stop_loss double precision,
+    55→  target_1 double precision,
+    56→  target_2 double precision,
+    57→  target_3 double precision,
+    58→  risk_reward double precision,
+    59→  confidence double precision default 0,
+    60→  signal_strength text,
+    61→  long_score double precision default 0,
+    62→  short_score double precision default 0,
+    63→  rsi_1h double precision,
+    64→  rsi_4h double precision,
+    65→  reasons_pro text,
+    66→  reasons_con text,
+    67→  brain_reasoning text,
+    68→  status text default 'ACTIVE',
+    69→  result text,
+    70→  return_pct double precision,
+    71→  created_at timestamptz default now(),
+    72→  settled_at timestamptz
+    73→);
+    74→create index if not exists idx_signals_symbol on signals(symbol);
+    75→create index if not exists idx_signals_created on signals(created_at desc);
+    76→create index if not exists idx_signals_status on signals(status);
+    77→create index if not exists idx_signals_direction on signals(direction);
+    78→
+    79→-- ---------- 4. NEWS ----------
+    80→create table if not exists news (
+    81→  id bigserial primary key,
+    82→  title text not null,
+    83→  title_fa text,
+    84→  source text,
+    85→  link text,
+    86→  direction text,
+    87→  impact text,
+    88→  sentiment text,
+    89→  keywords text,
+    90→  published_at timestamptz,
+    91→  created_at timestamptz default now()
+    92→);
+    93→create index if not exists idx_news_created on news(created_at desc);
+    94→create index if not exists idx_news_direction on news(direction);
+    95→create index if not exists idx_news_impact on news(impact);
+    96→
+    97→-- ---------- 5. DERIVATIVES ----------
+    98→create table if not exists derivatives (
+    99→  id bigserial primary key,
+   100→  symbol text not null,
+   101→  oi_value double precision,
+   102→  oi_change_pct double precision,
+   103→  funding_rate double precision,
+   104→  predicted_funding double precision,
+   105→  long_ratio double precision,
+   106→  short_ratio double precision,
+   107→  long_liquidations double precision,
+   108→  short_liquidations double precision,
+   109→  buy_volume double precision,
+   110→  sell_volume double precision,
+   111→  buy_pct double precision,
+   112→  created_at timestamptz default now()
+   113→);
+   114→create index if not exists idx_deriv_symbol on derivatives(symbol);
+   115→create index if not exists idx_deriv_created on derivatives(created_at desc);
+   116→
+   117→-- ---------- 6. PERFORMANCE ----------
+   118→create table if not exists performance (
+   119→  id bigserial primary key,
+   120→  date text not null unique,
+   121→  total_signals integer default 0,
+   122→  winning_signals integer default 0,
+   123→  losing_signals integer default 0,
+   124→  win_rate double precision default 0,
+   125→  avg_win double precision default 0,
+   126→  avg_loss double precision default 0,
+   127→  profit_factor double precision default 0,
+   128→  max_drawdown double precision default 0
+   129→);
+   130→
+   131→-- ---------- 7. WATCHLIST ----------
+   132→create table if not exists watchlist (
+   133→  id bigserial primary key,
+   134→  symbol text not null unique,
+   135→  direction text,
+   136→  entry_price double precision,
+   137→  stop_loss double precision,
+   138→  targets text,
+   139→  status text default 'WATCHING',
+   140→  added_at timestamptz default now(),
+   141→  last_update timestamptz default now()
+   142→);
+   143→create index if not exists idx_watchlist_status on watchlist(status);
+   144→
+   145→-- ---------- 8. SCAN_LOG ----------
+   146→create table if not exists scan_log (
+   147→  id bigserial primary key,
+   148→  run_id text not null,
+   149→  started_at timestamptz default now(),
+   150→  finished_at timestamptz,
+   151→  total_coins integer default 0,
+   152→  longs integer default 0,
+   153→  shorts integer default 0,
+   154→  status text default 'RUNNING',
+   155→  error text
+   156→);
+   157→create index if not exists idx_scanlog_started on scan_log(started_at desc);
+   158→
+   159→-- ---------- RLS (same as production today) ----------
+   160→alter table coins       enable row level security;
+   161→alter table ohlcv       enable row level security;
+   162→alter table signals     enable row level security;
+   163→alter table news        enable row level security;
+   164→alter table derivatives enable row level security;
+   165→alter table performance enable row level security;
+   166→alter table watchlist   enable row level security;
+   167→alter table scan_log    enable row level security;
+   168→
+   169→drop policy if exists "Public read coins"       on coins;
+   170→drop policy if exists "Public read ohlcv"       on ohlcv;
+   171→drop policy if exists "Public read signals"     on signals;
+   172→drop policy if exists "Public read news"        on news;
+   173→drop policy if exists "Public read derivatives" on derivatives;
+   174→drop policy if exists "Public read performance" on performance;
+   175→drop policy if exists "Public read watchlist"   on watchlist;
+   176→drop policy if exists "Public read scan_log"    on scan_log;
+   177→
+   178→create policy "Public read coins"       on coins       for select using (true);
+   179→create policy "Public read ohlcv"       on ohlcv       for select using (true);
+   180→create policy "Public read signals"     on signals     for select using (true);
+   181→create policy "Public read news"        on news        for select using (true);
+   182→create policy "Public read derivatives" on derivatives for select using (true);
+   183→create policy "Public read performance" on performance for select using (true);
+   184→create policy "Public read watchlist"   on watchlist   for select using (true);
+   185→create policy "Public read scan_log"    on scan_log    for select using (true);
+   186→
+   187→-- ---------- PRIVILEGES (service key needs them; RLS not enough) ----------
+   188→grant all on all tables    in schema public to service_role;
+   189→grant all on all sequences in schema public to service_role;
+   190→grant select on all tables in schema public to anon, authenticated;
+   191→alter default privileges in schema public grant all  on tables    to service_role;
+   192→alter default privileges in schema public grant all  on sequences to service_role;
+   193→alter default privileges in schema public grant select on tables  to anon, authenticated;
+   194→
+   195→-- ============================================================
+   196→-- DOWN (reversible — never run in production unless full reset):
+   197→--   drop table if exists scan_log, watchlist, performance,
+   198→--     derivatives, news, signals, ohlcv, coins cascade;
+   199→-- ============================================================
+   200→
+   201→
+   202→-- ====================== 0002_profiles_and_roles.sql ======================
+   203→-- ============================================================
+   204→-- MarketPlus V2 — Migration 0002 (rev.2)
+   205→-- PROFILES & ROLES (Foundation for Supabase Auth — wired in Phase 3)
+   206→--
+   207→-- rev.2 fixes (2026-12-28):
+   208→--   1. profiles TABLE is created BEFORE is_admin() — PostgreSQL
+   209→--      validates LANGUAGE SQL function bodies at creation time,
+   210→--      so the helper must come after its table (42P01 fix).
+   211→--   2. "self update" policy no longer uses a recursive subquery
+   212→--      on the same table (infinite-recursion risk); role escalation
+   213→--      is now blocked by a BEFORE trigger instead.
+   214→-- User roles: ADMIN / USER. Reversible: DOWN at bottom.
+   215→-- ============================================================
+   216→
+   217→-- ---------- PROFILES (first — helpers below depend on it) ----------
+   218→create table if not exists profiles (
+   219→  id uuid primary key references auth.users(id) on delete cascade,
+   220→  role text not null default 'USER' check (role in ('ADMIN','USER')),
+   221→  display_name text,
+   222→  telegram_user_id text unique,
+   223→  is_active boolean not null default true,
+   224→  created_at timestamptz not null default now(),
+   225→  updated_at timestamptz not null default now()
+   226→);
+   227→create index if not exists idx_profiles_role on profiles(role);
+   228→
+   229→alter table profiles enable row level security;
+   230→
+   231→-- ---------- helper: is current user an ADMIN? ----------
+   232→-- (security definer => reads profiles as owner, no RLS recursion)
+   233→create or replace function public.is_admin()
+   234→returns boolean
+   235→language sql
+   236→stable
+   237→security definer
+   238→set search_path = public
+   239→as $$
+   240→  select exists (
+   241→    select 1 from profiles
+   242→    where id = auth.uid() and role = 'ADMIN' and is_active
+   243→  );
+   244→$$;
+   245→
+   246→-- ---------- helper: touch updated_at (reused by later migrations) ----------
+   247→create or replace function public.touch_updated_at()
+   248→returns trigger
+   249→language plpgsql
+   250→as $$
+   251→begin
+   252→  new.updated_at = now();
+   253→  return new;
+   254→end;
+   255→$$;
+   256→
+   257→-- ---------- helper: block self-promotion to ADMIN ----------
+   258→-- Users may edit their own profile row, but NEVER their role.
+   259→-- Role changes are allowed only for: ADMIN sessions, or
+   260→-- no-JWT contexts (service_role backend / SQL Editor).
+   261→create or replace function public.guard_profile_role()
+   262→returns trigger
+   263→language plpgsql
+   264→security definer
+   265→set search_path = public
+   266→as $$
+   267→begin
+   268→  if new.role is distinct from old.role then
+   269→    if auth.uid() is not null and not public.is_admin() then
+   270→      raise exception 'ROLE_CHANGES_REQUIRE_ADMIN';
+   271→    end if;
+   272→  end if;
+   273→  return new;
+   274→end;
+   275→$$;
+   276→
+   277→-- ---------- RLS policies ----------
+   278→drop policy if exists "profiles self select"  on profiles;
+   279→drop policy if exists "profiles self insert"  on profiles;
+   280→drop policy if exists "profiles self update"  on profiles;
+   281→drop policy if exists "profiles admin all"    on profiles;
+   282→
+   283→create policy "profiles self select" on profiles
+   284→  for select to authenticated using (id = auth.uid());
+   285→create policy "profiles self insert" on profiles
+   286→  for insert to authenticated with check (id = auth.uid() and role = 'USER');
+   287→create policy "profiles self update" on profiles
+   288→  for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+   289→create policy "profiles admin all" on profiles
+   290→  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+   291→
+   292→-- ---------- auto-create profile on signup ----------
+   293→create or replace function public.handle_new_user()
+   294→returns trigger
+   295→language plpgsql
+   296→security definer
+   297→set search_path = public
+   298→as $$
+   299→begin
+   300→  insert into public.profiles (id, display_name)
+   301→  values (
+   302→    new.id,
+   303→    coalesce(new.raw_user_meta_data ->> 'name', new.email)
+   304→  )
+   305→  on conflict (id) do nothing;
+   306→  return new;
+   307→end;
+   308→$$;
+   309→
+   310→drop trigger if exists on_auth_user_created on auth.users;
+   311→create trigger on_auth_user_created
+   312→  after insert on auth.users
+   313→  for each row execute procedure public.handle_new_user();
+   314→
+   315→-- ---------- triggers ----------
+   316→drop trigger if exists trg_profiles_touch on profiles;
+   317→create trigger trg_profiles_touch
+   318→  before update on profiles
+   319→  for each row execute procedure public.touch_updated_at();
+   320→
+   321→drop trigger if exists trg_profiles_guard_role on profiles;
+   322→create trigger trg_profiles_guard_role
+   323→  before update on profiles
+   324→  for each row execute procedure public.guard_profile_role();
+   325→
+   326→-- ---------- PRIVILEGES ----------
+   327→grant select, update on profiles to authenticated;
+   328→grant all on profiles to service_role;
+   329→
+   330→-- ============================================================
+   331→-- DOWN:
+   332→--   drop trigger if exists on_auth_user_created on auth.users;
+   333→--   drop table if exists profiles cascade;
+   334→--   drop function if exists public.is_admin();
+   335→--   drop function if exists public.handle_new_user();
+   336→--   drop function if exists public.touch_updated_at();
+   337→--   drop function if exists public.guard_profile_role();
+   338→-- ============================================================
+   339→
+   340→
+   341→-- ====================== 0003_trading_journal.sql ======================
+   342→-- ============================================================
+   343→-- MarketPlus V2 — Migration 0003
+   344→-- TRADING JOURNAL (Supabase-backed, per-user, replaces localStorage
+   345→-- in Phase 8 with data import — nothing is deleted meanwhile).
+   346→-- Multiple exits / partial close / partial TP / SL updates /
+   347→-- break-even / trailing are modeled via child exits table.
+   348→-- Reversible: DOWN documented at bottom.
+   349→-- ============================================================
+   350→
+   351→-- ---------- main trade ----------
+   352→create table if not exists trading_journal (
+   353→  id uuid primary key default gen_random_uuid(),
+   354→  user_id uuid not null references auth.users(id) on delete cascade,
+   355→  symbol text not null,
+   356→  exchange text,
+   357→  direction text not null check (direction in ('LONG','SHORT')),
+   358→  status text not null default 'OPEN' check (status in ('OPEN','PARTIAL','CLOSED')),
+   359→  entry_price double precision,
+   360→  exit_price double precision,          -- weighted average on full close
+   361→  stop_loss double precision,
+   362→  take_profit double precision,
+   363→  position_size_usd double precision,   -- margin
+   364→  quantity double precision,
+   365→  leverage double precision default 1,
+   366→  fees_usd double precision default 0,
+   367→  funding_fees_usd double precision default 0,
+   368→  risk_amount_usd double precision,
+   369→  risk_reward double precision,
+   370→  strategy text,
+   371→  timeframe text,
+   372→  entry_reason text,
+   373→  exit_reason text,
+   374→  notes text,
+   375→  screenshots jsonb not null default '[]'::jsonb,
+   376→  realized_pnl_usd double precision,    -- NET of fees + funding
+   377→  r_multiple double precision,
+   378→  signal_id bigint references signals(id) on delete set null,
+   379→  opened_at timestamptz,
+   380→  closed_at timestamptz,
+   381→  created_at timestamptz not null default now(),
+   382→  updated_at timestamptz not null default now()
+   383→);
+   384→
+   385→create index if not exists idx_journal_user_opened on trading_journal(user_id, opened_at desc);
+   386→create index if not exists idx_journal_user_status on trading_journal(user_id, status);
+   387→create index if not exists idx_journal_symbol on trading_journal(symbol);
+   388→
+   389→-- ---------- child exits (partial close / multiple TP) ----------
+   390→create table if not exists trading_journal_exits (
+   391→  id uuid primary key default gen_random_uuid(),
+   392→  trade_id uuid not null references trading_journal(id) on delete cascade,
+   393→  quantity double precision not null,
+   394→  exit_price double precision not null,
+   395→  fee_usd double precision default 0,
+   396→  funding_fee_usd double precision default 0,
+   397→  exit_type text check (exit_type in ('TP1','TP2','TP3','STOP','BREAK_EVEN','TRAILING','MANUAL') or exit_type is null),
+   398→  note text,
+   399→  exited_at timestamptz,
+   400→  created_at timestamptz not null default now()
+   401→);
+   402→create index if not exists idx_jexits_trade on trading_journal_exits(trade_id);
+   403→
+   404→-- ---------- RLS: STRICTLY PRIVATE per user ----------
+   405→alter table trading_journal        enable row level security;
+   406→alter table trading_journal_exits  enable row level security;
+   407→
+   408→drop policy if exists "journal own select"  on trading_journal;
+   409→drop policy if exists "journal own insert"  on trading_journal;
+   410→drop policy if exists "journal own update"  on trading_journal;
+   411→drop policy if exists "journal own delete"  on trading_journal;
+   412→
+   413→create policy "journal own select" on trading_journal
+   414→  for select to authenticated using (user_id = auth.uid());
+   415→create policy "journal own insert" on trading_journal
+   416→  for insert to authenticated with check (user_id = auth.uid());
+   417→create policy "journal own update" on trading_journal
+   418→  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+   419→create policy "journal own delete" on trading_journal
+   420→  for delete to authenticated using (user_id = auth.uid());
+   421→
+   422→drop policy if exists "jexits own select" on trading_journal_exits;
+   423→drop policy if exists "jexits own insert" on trading_journal_exits;
+   424→drop policy if exists "jexits own update" on trading_journal_exits;
+   425→drop policy if exists "jexits own delete" on trading_journal_exits;
+   426→
+   427→create policy "jexits own select" on trading_journal_exits
+   428→  for select to authenticated using (
+   429→    exists (select 1 from trading_journal t where t.id = trade_id and t.user_id = auth.uid())
+   430→  );
+   431→create policy "jexits own insert" on trading_journal_exits
+   432→  for insert to authenticated with check (
+   433→    exists (select 1 from trading_journal t where t.id = trade_id and t.user_id = auth.uid())
+   434→  );
+   435→create policy "jexits own update" on trading_journal_exits
+   436→  for update to authenticated using (
+   437→    exists (select 1 from trading_journal t where t.id = trade_id and t.user_id = auth.uid())
+   438→  ) with check (
+   439→    exists (select 1 from trading_journal t where t.id = trade_id and t.user_id = auth.uid())
+   440→  );
+   441→create policy "jexits own delete" on trading_journal_exits
+   442→  for delete to authenticated using (
+   443→    exists (select 1 from trading_journal t where t.id = trade_id and t.user_id = auth.uid())
+   444→  );
+   445→
+   446→drop trigger if exists trg_journal_touch on trading_journal;
+   447→create trigger trg_journal_touch
+   448→  before update on trading_journal
+   449→  for each row execute procedure public.touch_updated_at();
+   450→
+   451→-- ---------- PRIVILEGES: authenticated users only; anon gets NOTHING ----------
+   452→grant select, insert, update, delete on trading_journal, trading_journal_exits to authenticated;
+   453→grant all on trading_journal, trading_journal_exits to service_role;
+   454→
+   455→-- ============================================================
+   456→-- DOWN:
+   457→--   drop table if exists trading_journal_exits cascade;
+   458→--   drop table if exists trading_journal cascade;
+   459→-- ============================================================
+   460→
+   461→
+   462→-- ====================== 0004_chart_drawings.sql ======================
+   463→-- ============================================================
+   464→-- MarketPlus V2 — Migration 0004
+   465→-- CHART DRAWINGS (per-user, Supabase-persisted; replaces
+   466→-- localStorage in Phase 7 with data import).
+   467→-- Coordinates are ALWAYS price/time (never screen pixels).
+   468→-- HTF drawings stay visible on LTF because payload stores real
+   469→-- unix timestamps + price levels (client renders by time window).
+   470→-- Reversible: DOWN documented at bottom.
+   471→-- ============================================================
+   472→
+   473→create table if not exists chart_drawings (
+   474→  id uuid primary key default gen_random_uuid(),
+   475→  user_id uuid not null references auth.users(id) on delete cascade,
+   476→  symbol text not null,
+   477→  timeframe text not null,          -- native TF the drawing was made on: 1W/1D/4H/1H/15m/5m
+   478→  drawing_type text not null,       -- HLINE/TREND/RAY/FIB_RETRACE/FIB_EXT/CHANNEL/RECT/LONG_POS/SHORT_POS/TEXT/MEASURE
+   479→  payload jsonb not null,           -- {points:[{time,price}], color, thickness, locked, hidden, label, template}
+   480→  z_index integer not null default 0,
+   481→  template_name text,               -- named drawing template (optional)
+   482→  created_at timestamptz not null default now(),
+   483→  updated_at timestamptz not null default now()
+   484→);
+   485→
+   486→create index if not exists idx_drawings_user_symbol on chart_drawings(user_id, symbol);
+   487→create index if not exists idx_drawings_symbol_tf on chart_drawings(symbol, timeframe);
+   488→
+   489→alter table chart_drawings enable row level security;
+   490→
+   491→drop policy if exists "drawings own select" on chart_drawings;
+   492→drop policy if exists "drawings own insert" on chart_drawings;
+   493→drop policy if exists "drawings own update" on chart_drawings;
+   494→drop policy if exists "drawings own delete" on chart_drawings;
+   495→
+   496→create policy "drawings own select" on chart_drawings
+   497→  for select to authenticated using (user_id = auth.uid());
+   498→create policy "drawings own insert" on chart_drawings
+   499→  for insert to authenticated with check (user_id = auth.uid());
+   500→create policy "drawings own update" on chart_drawings
+   501→  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+   502→create policy "drawings own delete" on chart_drawings
+   503→  for delete to authenticated using (user_id = auth.uid());
+   504→
+   505→drop trigger if exists trg_drawings_touch on chart_drawings;
+   506→create trigger trg_drawings_touch
+   507→  before update on chart_drawings
+   508→  for each row execute procedure public.touch_updated_at();
+   509→
+   510→grant select, insert, update, delete on chart_drawings to authenticated;
+   511→grant all on chart_drawings to service_role;
+   512→
+   513→-- ============================================================
+   514→-- DOWN: drop table if exists chart_drawings cascade;
+   515→-- ============================================================
+   516→
+   517→
+   518→-- ====================== 0005_ai_history.sql ======================
+   519→-- ============================================================
+   520→-- MarketPlus V2 — Migration 0005
+   521→-- AI ASSISTANT HISTORY (per-user, private).
+   522→-- Answers are stored as JSONB with the mandated 7-part structure:
+   523→-- summary / evidence / timeframe / futures / strengths-weaknesses /
+   524→-- invalidation / data_timestamp. Evidence references REAL scanner
+   525→-- data only — no fabrication at DB level either.
+   526→-- Reversible: DOWN documented at bottom.
+   527→-- ============================================================
+   528→
+   529→create table if not exists ai_history (
+   530→  id uuid primary key default gen_random_uuid(),
+   531→  user_id uuid not null references auth.users(id) on delete cascade,
+   532→  symbol text not null,
+   533→  question text not null,
+   534→  answer jsonb not null,
+   535→  signal_id bigint references signals(id) on delete set null,
+   536→  created_at timestamptz not null default now()
+   537→);
+   538→
+   539→create index if not exists idx_aihist_user_symbol on ai_history(user_id, symbol, created_at desc);
+   540→
+   541→alter table ai_history enable row level security;
+   542→
+   543→drop policy if exists "aihist own select" on ai_history;
+   544→drop policy if exists "aihist own insert" on ai_history;
+   545→drop policy if exists "aihist own delete" on ai_history;
+   546→
+   547→create policy "aihist own select" on ai_history
+   548→  for select to authenticated using (user_id = auth.uid());
+   549→create policy "aihist own insert" on ai_history
+   550→  for insert to authenticated with check (user_id = auth.uid());
+   551→create policy "aihist own delete" on ai_history
+   552→  for delete to authenticated using (user_id = auth.uid());
+   553→
+   554→grant select, insert, delete on ai_history to authenticated;
+   555→grant all on ai_history to service_role;
+   556→
+   557→-- ============================================================
+   558→-- DOWN: drop table if exists ai_history cascade;
+   559→-- ============================================================
+   560→
+   561→
+   562→-- ====================== 0006_telegram_settings.sql ======================
+   563→-- ============================================================
+   564→-- MarketPlus V2 — Migration 0006
+   565→-- TELEGRAM SETTINGS (per-user identity link + alert preferences).
+   566→-- Identity linking happens in Phase 11 with a verification code
+   567→-- flow; this migration only provides the secure storage.
+   568→-- Reversible: DOWN documented at bottom.
+   569→-- ============================================================
+   570→
+   571→create table if not exists telegram_settings (
+   572→  user_id uuid primary key references auth.users(id) on delete cascade,
+   573→  telegram_chat_id text,
+   574→  telegram_username text,
+   575→  verified boolean not null default false,
+   576→  verification_code text,
+   577→  alert_prefs jsonb not null default '{}'::jsonb,
+   578→  -- alert_prefs keys (documented contract):
+   579→  --   new_signals, near_entry, tp_sl, invalidation, trend_change,
+   580→  --   market_alerts, important_news, daily_report  (true/false each)
+   581→  daily_report_hour_tehran smallint default 9,
+   582→  created_at timestamptz not null default now(),
+   583→  updated_at timestamptz not null default now()
+   584→);
+   585→
+   586→alter table telegram_settings enable row level security;
+   587→
+   588→drop policy if exists "tg own select" on telegram_settings;
+   589→drop policy if exists "tg own insert" on telegram_settings;
+   590→drop policy if exists "tg own update" on telegram_settings;
+   591→drop policy if exists "tg own delete" on telegram_settings;
+   592→
+   593→create policy "tg own select" on telegram_settings
+   594→  for select to authenticated using (user_id = auth.uid());
+   595→create policy "tg own insert" on telegram_settings
+   596→  for insert to authenticated with check (user_id = auth.uid());
+   597→create policy "tg own update" on telegram_settings
+   598→  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+   599→create policy "tg own delete" on telegram_settings
+   600→  for delete to authenticated using (user_id = auth.uid());
+   601→
+   602→drop trigger if exists trg_tg_touch on telegram_settings;
+   603→create trigger trg_tg_touch
+   604→  before update on telegram_settings
+   605→  for each row execute procedure public.touch_updated_at();
+   606→
+   607→grant select, insert, update, delete on telegram_settings to authenticated;
+   608→grant all on telegram_settings to service_role;
+   609→
+   610→-- ============================================================
+   611→-- DOWN: drop table if exists telegram_settings cascade;
+   612→-- ============================================================
+   613→
+   614→
+   615→-- ====================== 0007_audit_logs.sql ======================
+   616→-- ============================================================
+   617→-- MarketPlus V2 — Migration 0007
+   618→-- AUDIT LOGS (security-relevant actions; insert-only for users,
+   619→-- readable by ADMIN only. IP stored as HASH for privacy).
+   620→-- Reversible: DOWN documented at bottom.
+   621→-- ============================================================
+   622→
+   623→create table if not exists audit_logs (
+   624→  id bigserial primary key,
+   625→  user_id uuid references auth.users(id) on delete set null,
+   626→  action text not null,               -- e.g. 'auth.login', 'watchlist.add', 'journal.import'
+   627→  entity_type text,
+   628→  entity_id text,
+   629→  detail jsonb,
+   630→  ip_hash text,                       -- sha256(ip + salt), never raw IP
+   631→  created_at timestamptz not null default now()
+   632→);
+   633→
+   634→create index if not exists idx_audit_created on audit_logs(created_at desc);
+   635→create index if not exists idx_audit_user on audit_logs(user_id);
+   636→create index if not exists idx_audit_action on audit_logs(action);
+   637→
+   638→alter table audit_logs enable row level security;
+   639→
+   640→drop policy if exists "audit insert any authed" on audit_logs;
+   641→drop policy if exists "audit select admin"      on audit_logs;
+   642→
+   643→create policy "audit insert any authed" on audit_logs
+   644→  for insert to authenticated with check (auth.uid() is not null);
+   645→create policy "audit select admin" on audit_logs
+   646→  for select to authenticated using (public.is_admin());
+   647→
+   648→grant insert on audit_logs to authenticated;
+   649→grant all on audit_logs to service_role;
+   650→
+   651→-- ============================================================
+   652→-- DOWN: drop table if exists audit_logs cascade;
+   653→-- ============================================================
+   654→
+   655→
+   656→-- ====================== 0008_signals_lifecycle_extension.sql ======================
+   657→-- ============================================================
+   658→-- MarketPlus V2 — Migration 0008
+   659→-- SIGNALS LIFECYCLE EXTENSION (pure ADD COLUMN — zero data loss).
+   660→-- New statuses (app-level, no CHECK to keep old data valid):
+   661→--   WATCH, ACTIVE, NEAR_ENTRY, ENTERED, TP1, TP2, TP3,
+   662→--   STOP_HIT, INVALIDATED, EXPIRED, COMPLETED, SETTLED(legacy)
+   663→-- Reversible: DOWN documented at bottom.
+   664→-- ============================================================
+   665→
+   666→alter table signals add column if not exists exchange text;                 -- source exchange for entry audit
+   667→alter table signals add column if not exists entered_at timestamptz;        -- entry actually touched
+   668→alter table signals add column if not exists tp1_at timestamptz;
+   669→alter table signals add column if not exists tp2_at timestamptz;
+   670→alter table signals add column if not exists tp3_at timestamptz;
+   671→alter table signals add column if not exists stop_hit_at timestamptz;
+   672→alter table signals add column if not exists invalidated_at timestamptz;
+   673→alter table signals add column if not exists invalidation_reason text;
+   674→alter table signals add column if not exists expires_at timestamptz;        -- signal TTL
+   675→alter table signals add column if not exists mfe_pct double precision;      -- max favorable excursion
+   676→alter table signals add column if not exists mae_pct double precision;      -- max adverse excursion
+   677→
+   678→-- lifecycle query performance
+   679→create index if not exists idx_signals_status_created     on signals(status, created_at desc);
+   680→create index if not exists idx_signals_symbol_dir_created on signals(symbol, direction, created_at desc);
+   681→create index if not exists idx_signals_settled_result     on signals(result, created_at desc) where result is not null;
+   682→
+   683→-- ============================================================
+   684→-- DOWN:
+   685→--   drop index if exists idx_signals_status_created,
+   686→--     idx_signals_symbol_dir_created, idx_signals_settled_result;
+   687→--   alter table signals
+   688→--     drop column if exists exchange, drop column if exists entered_at,
+   689→--     drop column if exists tp1_at,   drop column if exists tp2_at,
+   690→--     drop column if exists tp3_at,   drop column if exists stop_hit_at,
+   691→--     drop column if exists invalidated_at,
+   692→--     drop column if exists invalidation_reason,
+   693→--     drop column if exists expires_at, drop column if exists mfe_pct,
+   694→--     drop column if exists mae_pct;
+   695→-- ============================================================
+   696→
+   697→
+   698→-- ====================== 0009_watchlist_user_scoping.sql ======================
+   699→-- ============================================================
+   700→-- MarketPlus V2 — Migration 0009
+   701→-- WATCHLIST USER SCOPING (multi-user ready, behavior-preserving).
+   702→-- - adds user_id (nullable): NULL rows = legacy SHARED platform list
+   703→-- - replaces global unique(symbol) with:
+   704→--     unique(user_id, symbol) where user_id is not null
+   705→--     unique(symbol)          where user_id is null  (old invariant)
+   706→-- - RLS: public can READ shared rows; users read/write OWN rows.
+   707→--   All current Worker traffic uses service_role (bypasses RLS),
+   708→--   so EXISTING behavior is unchanged. Zero rows exist today.
+   709→-- Reversible: DOWN documented at bottom.
+   710→-- ============================================================
+   711→
+   712→alter table watchlist add column if not exists user_id uuid references auth.users(id) on delete cascade;
+   713→
+   714→-- relax the legacy global unique on symbol (safe: table currently empty;
+   715→-- drop-then-guard keeps data intact even if rows exist)
+   716→alter table watchlist drop constraint if exists watchlist_symbol_key;
+   717→
+   718→create unique index if not exists uq_watchlist_user_symbol
+   719→  on watchlist(user_id, symbol) where user_id is not null;
+   720→create unique index if not exists uq_watchlist_shared_symbol
+   721→  on watchlist(symbol) where user_id is null;
+   722→
+   723→create index if not exists idx_watchlist_user on watchlist(user_id);
+   724→
+   725→-- ---------- RLS ----------
+   726→alter table watchlist enable row level security;
+   727→
+   728→drop policy if exists "Public read watchlist"   on watchlist;   -- replaced below (scoped)
+   729→drop policy if exists "watchlist read shared"   on watchlist;
+   730→drop policy if exists "watchlist read own"      on watchlist;
+   731→drop policy if exists "watchlist write own"     on watchlist;
+   732→drop policy if exists "watchlist update own"    on watchlist;
+   733→drop policy if exists "watchlist delete own"    on watchlist;
+   734→
+   735→create policy "watchlist read shared" on watchlist
+   736→  for select to anon, authenticated using (user_id is null);
+   737→create policy "watchlist read own" on watchlist
+   738→  for select to authenticated using (user_id = auth.uid());
+   739→create policy "watchlist write own" on watchlist
+   740→  for insert to authenticated with check (user_id = auth.uid());
+   741→create policy "watchlist update own" on watchlist
+   742→  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+   743→create policy "watchlist delete own" on watchlist
+   744→  for delete to authenticated using (user_id = auth.uid());
+   745→
+   746→-- privileges unchanged: service_role all (from baseline), anon read-only
+   747→grant select on watchlist to anon, authenticated;
+   748→grant insert, update, delete on watchlist to authenticated;
+   749→grant all on watchlist to service_role;
+   750→
+   751→-- ============================================================
+   752→-- DOWN:
+   753→--   drop index if exists uq_watchlist_user_symbol;
+   754→--   drop index if exists uq_watchlist_shared_symbol;
+   755→--   alter table watchlist add constraint watchlist_symbol_key unique (symbol);
+   756→--   drop policy if exists "watchlist read shared" on watchlist;
+   757→--   ... (policies) ...
+   758→--   alter table watchlist drop column if exists user_id;
+   759→-- ============================================================
+   760→
+   761→
+   762→-- ====================== 0010_performance_indexes.sql ======================
+   763→-- ============================================================
+   764→-- MarketPlus V2 — Migration 0010
+   765→-- PERFORMANCE INDEXES (query acceleration only — no data change).
+   766→-- Targets the queries the dashboard actually runs today:
+   767→--   - performance endpoint: signals where result in (WIN, LOSS)
+   768→--   - news list ordered by published/created
+   769→--   - per-symbol derivatives history
+   770→-- Reversible: DOWN = drop the indexes.
+   771→-- ============================================================
+   772→
+   773→create index if not exists idx_news_published on news(published_at desc);
+   774→create index if not exists idx_news_created_title on news(created_at desc, title text_pattern_ops);
+   775→create index if not exists idx_deriv_symbol_created on derivatives(symbol, created_at desc);
+   776→create index if not exists idx_scanlog_run on scan_log(run_id);
+   777→
+   778→-- ============================================================
+   779→-- DOWN:
+   780→--   drop index if exists idx_news_published, idx_news_created_title,
+   781→--     idx_deriv_symbol_created, idx_scanlog_run;
+   782→-- ============================================================
+   783→
