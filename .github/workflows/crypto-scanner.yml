@@ -34,7 +34,8 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-      # Computed below; manual dispatch always runs FULL + Telegram.
+      # Job-level defaults cover direct/local runs; scheduled and dispatch
+      # steps override them via GITHUB_ENV (which beats workflow-file env).
       SCAN_MODE: full
       SEND_TELEGRAM: "1"
 
@@ -58,8 +59,15 @@ jobs:
       - name: Apply manual dispatch mode
         if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "SCAN_MODE=${{ github.event.inputs.scan_mode || 'full' }}" >> $GITHUB_ENV
-          echo "SEND_TELEGRAM=1" >> $GITHUB_ENV
+          M=${{ github.event.inputs.scan_mode || 'full' }}
+          echo "SCAN_MODE=$M" >> $GITHUB_ENV
+          # Owner rule: Telegram alerts stay 4-hourly (full scans only).
+          if [ "$M" = "light" ]; then
+            echo "SEND_TELEGRAM=0" >> $GITHUB_ENV
+          else
+            echo "SEND_TELEGRAM=1" >> $GITHUB_ENV
+          fi
+          echo "dispatch mode=$M send=$( [ "$M" = "light" ] && echo 0 || echo 1 )"
 
       - name: Set up Python
         uses: actions/setup-python@v5
