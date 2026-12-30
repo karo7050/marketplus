@@ -18,6 +18,8 @@ import ccxt
 import os
 import logging
 from typing import Dict, Optional
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'legacy', 'scanner_root_copy'))  # shared config moved to legacy copy
 import config
 
 logger = logging.getLogger(__name__)

@@ -30,6 +30,9 @@ METRIC_COLUMNS = (
     "liquidity_usd",
     "breakout_flag",
     "market_regime",
+    "entry_type",
+    "strategy_version",
+    "exchange",
 )
 
 # One-time warning flag so a missing migration does not spam the logs

@@ -1,9 +1,20 @@
-name: Crypto Scanner - Every 4 Hours
+name: Crypto Scanner - Hourly (full every 4h + Telegram)
 
 on:
   schedule:
-    - cron: '30 0,4,8,12,16,20 * * *'
+    # Hourly at :30 (same wall-clock as the old 4h schedule for full runs).
+    # UTC hour % 4 == 0 -> FULL scan + Telegram; other hours -> LIGHT scan.
+    - cron: '30 * * * *'
   workflow_dispatch:
+    inputs:
+      scan_mode:
+        description: 'Scan mode (default: full)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - light
 
 # برای commit/push خودکار watchlist_state.json این دسترسی لازم است
 permissions:
@@ -23,10 +34,32 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      # Computed below; manual dispatch always runs FULL + Telegram.
+      SCAN_MODE: full
+      SEND_TELEGRAM: "1"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Compute scan mode (full every 4h, light otherwise)
+        if: github.event_name == 'schedule'
+        run: |
+          H=$(date -u +%H)
+          if [ $((10#$H % 4)) -eq 0 ]; then
+            echo "SCAN_MODE=full"   >> $GITHUB_ENV
+            echo "SEND_TELEGRAM=1"  >> $GITHUB_ENV
+          else
+            echo "SCAN_MODE=light"  >> $GITHUB_ENV
+            echo "SEND_TELEGRAM=0"  >> $GITHUB_ENV
+          fi
+          echo "UTC hour=$H -> SCAN_MODE=$(grep SCAN_MODE $GITHUB_ENV | cut -d= -f2)"
+
+      - name: Apply manual dispatch mode
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo "SCAN_MODE=${{ github.event.inputs.scan_mode || 'full' }}" >> $GITHUB_ENV
+          echo "SEND_TELEGRAM=1" >> $GITHUB_ENV
 
       - name: Set up Python
         uses: actions/setup-python@v5

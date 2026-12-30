@@ -178,7 +178,9 @@ function buildAgentCards(
           : (conclusion ?? last.status ?? "running"),
       hint: [
         last?.started_at ? `started ${timeAgo(last.started_at)}` : null,
-        a.success_rate != null ? `${a.success_rate}% success` : null,
+        a.success_rate != null
+          ? `${Math.round(a.success_rate * 100)}% success`
+          : null,
       ]
         .filter(Boolean)
         .join(" · ") || a.description,

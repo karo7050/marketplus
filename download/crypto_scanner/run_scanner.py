@@ -60,6 +60,20 @@ DEDUP_WINDOW_MINUTES = 90
 # because both runs pass the check before either inserts.
 CONCURRENT_RUN_GUARD_MINUTES = 10
 
+# Hourly cadence (2026-12-30, approved by owner):
+#   SCAN_MODE=light  -> hourly runs: reduced universe (watchlist + top liquid
+#                       coins), NO Telegram, NO news, NO LLM review. Purpose:
+#                       keep near-entry/structure tracking fresh between full
+#                       scans without 4x-ing Coinalyze usage.
+#   SCAN_MODE=full   -> every 4th hourly run (UTC hour % 4 == 0): the complete
+#                       pipeline as before.
+#   SEND_TELEGRAM=1  -> only full runs send Telegram (owner: alerts stay
+#                       4-hourly). workflow_dispatch defaults to full+send.
+SCAN_MODE = os.environ.get("SCAN_MODE", "full").strip().lower()  # full | light
+SEND_TELEGRAM = os.environ.get("SEND_TELEGRAM", "1").strip() not in ("0", "false", "no")
+# Light-mode universe: watchlist coins + this many most-liquid others.
+LIGHT_TOP_VOLUME = 25
+
 
 def _has_recent_signal(symbol: str, direction: str) -> bool:
     """True when the same symbol+direction was already signaled inside the
@@ -176,7 +190,37 @@ def _run_impl(run_id: str):
         logger.error("هیچ کوینی یافت نشد")
         _scanlog_finish(run_id, 0, 0, 0)
         return False
-    logger.info(f"تعداد: {len(coins)}")
+    logger.info(f"تعداد: {len(coins)} | mode={SCAN_MODE}")
+
+    # 2a. LIGHT mode: reduce the universe to watchlist coins + the most
+    # liquid others. Keeps hourly runs cheap (no Coinalyze sweep) while
+    # near-entry/structure tracking stays fresh between full scans.
+    if SCAN_MODE == "light":
+        try:
+            from core.watchlist_manager import WatchlistManager
+            _wl_symbols = set()
+            for _c in WatchlistManager().get_active_coins() or []:
+                _s = (_c.get("symbol") or "").replace("/USDT", "").upper()
+                if _s:
+                    _wl_symbols.add(_s)
+            _sorted = sorted(
+                coins,
+                key=lambda c: c.get("volume_24h") or 0,
+                reverse=True,
+            )
+            _top = {_c.get("symbol", "").replace("/USDT", "").upper()
+                    for _c in _sorted[:LIGHT_TOP_VOLUME]}
+            _keep = _top | _wl_symbols | {"PAXG", "XAUT"}
+            _reduced = [_c for _c in coins
+                        if _c.get("symbol", "").replace("/USDT", "").upper() in _keep]
+            if _reduced:
+                coins = _reduced
+            logger.info(
+                f"LIGHT mode universe: {len(coins)} coins "
+                f"(watchlist={len(_wl_symbols)}, top-volume={LIGHT_TOP_VOLUME})"
+            )
+        except Exception as _e:
+            logger.warning(f"LIGHT universe reduction failed (full set used): {_e}")
 
     # 2b. نوشتن کل universe در جدول coins (پایه داشبورد: ارزهای بیشتر + سرچ)
     # هرگز اسکن را نمی‌شکند
@@ -193,11 +237,13 @@ def _run_impl(run_id: str):
     logger.info("گام 2: اسکن بازار...")
     decisions = scanner.scan_market(coins)
 
-    # 4. مغز بررسی می‌کند
-    logger.info("گام 3: بررسی مغز...")
-    for d in decisions:
-        if d.decision in [Decision.LONG, Decision.SHORT]:
-            d = brain.review(d)
+    # 4. مغز بررسی می‌کند (full mode فقط — در حالت ساعتی، تصمیم اسکنر
+    # صادقانه بدون هزینه‌ی LLM اضافی در دیتابیس ثبت می‌شود)
+    if SCAN_MODE != "light":
+        logger.info("گام 3: بررسی مغز...")
+        for d in decisions:
+            if d.decision in [Decision.LONG, Decision.SHORT]:
+                d = brain.review(d)
 
     # 5. رویدادها
     logger.info("گام 4: رویدادهای اقتصادی...")
@@ -205,8 +251,9 @@ def _run_impl(run_id: str):
     events = cal.get_upcoming_events(hours_ahead=24)
     event_guidance = cal.get_event_guidance(events)
 
-    # 6. ارسال تلگرام
-    logger.info("گام 5: ارسال به تلگرام...")
+    # 6. ارسال تلگرام — فقط وقتی SEND_TELEGRAM فعال باشد (Owner decision
+    # 2026-12-30: اسکن ساعتی ولی Alert تلگرام همان 4-ساعته بماند)
+    logger.info(f"گام 5: ارسال به تلگرام (send={SEND_TELEGRAM})...")
     duration = time.time() - start
     scan_summary = {
         'total_scanned': len(coins),
@@ -217,7 +264,7 @@ def _run_impl(run_id: str):
     }
     logger.info(f"لانگ: {scan_summary['long_count']} | شورت: {scan_summary['short_count']}")
 
-    if tg.is_configured():
+    if tg.is_configured() and SEND_TELEGRAM:
         # تولید گزارش PDF + Excel
         logger.info("گام 5a: تولید گزارش PDF + Excel...")
         try:
@@ -394,13 +441,15 @@ def _run_impl(run_id: str):
     except Exception as e:
         logger.warning(f"ذخیره مشتقات BTC ناموفق: {e}")
 
-    # 9. اخبار
-    logger.info("گام 7: اسکن اخبار...")
-    try:
-        news = NewsAgent()
-        news.run()
-    except Exception as e:
-        logger.warning(f"اخبار: {e}")
+    # 9. اخبار — فقط full mode (dedup عناوین وجود دارد ولی هر ساعت fetch+ترجمه
+    # LLM برای آیتم‌های تازه هزینه و نویز اضافه می‌سازد؛ 4-ساعت کافی است)
+    if SCAN_MODE != "light":
+        logger.info("گام 7: اسکن اخبار...")
+        try:
+            news = NewsAgent()
+            news.run()
+        except Exception as e:
+            logger.warning(f"اخبار: {e}")
 
     logger.info(f"اتمام - {duration:.1f}s")
     _scanlog_finish(

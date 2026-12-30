@@ -333,7 +333,14 @@ export async function listWatchlist(
   let query = sb.from("watchlist").select("*").order("added_at", {
     ascending: false,
   });
-  if (scoped) query = query.eq("user_id", userId as string);
+  if (scoped) {
+    query = query.eq("user_id", userId as string);
+  } else if (userColCache) {
+    // SECURITY: the Worker talks to Supabase with the service key (RLS
+    // bypassed), so an anonymous caller must NEVER see users' personal
+    // rows — restrict the list to the shared scope only.
+    query = query.is("user_id", null);
+  }
   const { data, error } = await query.limit(200);
   if (error || !data) {
     if (error) console.error("[platform] watchlist query error:", error.message);
@@ -387,7 +394,11 @@ export async function addWatchlist(
     let countQuery = sb
       .from("watchlist")
       .select("id", { count: "exact", head: true });
-    if (scoped) countQuery = countQuery.eq("user_id", userId as string);
+    if (scoped) {
+      countQuery = countQuery.eq("user_id", userId as string);
+    } else if (userColCache) {
+      countQuery = countQuery.is("user_id", null);
+    }
     const { count } = await countQuery;
     if (typeof count === "number" && count >= 60) {
       return {
@@ -442,7 +453,13 @@ export async function addWatchlist(
   // Without scoping the lookup must stay symbol-only (shared-list behavior).
   try {
     let existingQuery = sb.from("watchlist").select("id").eq("symbol", row.symbol);
-    if (scoped) existingQuery = existingQuery.eq("user_id", userId as string);
+    if (scoped) {
+      existingQuery = existingQuery.eq("user_id", userId as string);
+    } else if (userColCache) {
+      // SECURITY: never let an anonymous upsert match/overwrite a user's
+      // personal row — match shared rows only.
+      existingQuery = existingQuery.is("user_id", null);
+    }
     const { data: existing } = await existingQuery.maybeSingle();
     if (existing?.id) {
       const { error: updErr } = await sb
@@ -471,9 +488,15 @@ export async function removeWatchlist(
   if (!sb) return { ok: false, error: "Supabase not configured" };
   const scoped = Boolean(userId) && (await watchlistHasUserColumn(sb));
   // When scoped, a user may only delete their OWN row — the filter makes
-  // foreign rows untouchable even with a guessed id.
+  // foreign rows untouchable even with a guessed id. When anonymous, the
+  // delete is restricted to SHARED rows (user_id IS NULL) so a guessed id
+  // can never remove a user's personal entry (service key bypasses RLS).
   let delQuery = sb.from("watchlist").delete().eq("id", id);
-  if (scoped) delQuery = delQuery.eq("user_id", userId as string);
+  if (scoped) {
+    delQuery = delQuery.eq("user_id", userId as string);
+  } else if (userColCache) {
+    delQuery = delQuery.is("user_id", null);
+  }
   const { error } = await delQuery;
   return error ? { ok: false, error: error.message } : { ok: true };
 }

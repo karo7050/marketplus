@@ -19,7 +19,7 @@ import os
 
 logger = logging.getLogger(__name__)
 
-API_KEY = os.environ.get('COINALYZE_API_KEY', '5ac34643-1e46-4018-8bee-62ba649f187b')
+API_KEY = os.environ.get('COINALYZE_API_KEY', '').strip()  # key purged from code (was leaked in git history - ROTATE)
 BASE_URL = 'https://api.coinalyze.net/v1'
 
 # کش سیمبل‌ها

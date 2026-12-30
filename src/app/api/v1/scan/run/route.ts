@@ -71,7 +71,7 @@ export async function POST(request: Request) {
   }
   // Read env vars inside the request handler so the Cloudflare bindings are
   // populated (process.env is empty during global-scope initialization).
-  const GITHUB_REPO = process.env.GITHUB_REPO || "karo7050/crypto-scanner";
+  const GITHUB_REPO = process.env.GITHUB_REPO || "karo7050/marketplus";
   const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
 
   // Try GitHub Actions dispatch first (works on Cloudflare Workers)

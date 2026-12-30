@@ -424,10 +424,23 @@ class UnifiedScanner:
                     metrics['market_regime'] = pre_filter_info['btc_regime']
 
                 # بریک‌اوت: از استراتژی ورود واقعی setup (ورود بعد از شکست دیوار/سطح)
+                # + entry_type (استراتژی مالک: EARLY/BREAKOUT/RETEST باید جدا
+                #   ارزیابی شوند) + نسخه‌ی استراتژی + صرافی منبع کندل‌ها.
+                # EARLY هنوز تولید نمی‌شود (فاز P2 rule engine) — صادقانه فقط
+                # سه نوع واقعیِ فعلی ذخیره می‌شود.
                 if isinstance(setup, dict) and setup_direction in ('LONG', 'SHORT'):
                     strategy_txt = setup.get('entry_strategy', '') or ''
                     if 'شکست' in strategy_txt:
                         metrics['breakout_flag'] = 'BREAKOUT' if setup_direction == 'LONG' else 'BREAKDOWN'
+                        metrics['entry_type'] = 'BREAKOUT'
+                    elif 'پولبک' in strategy_txt:
+                        metrics['entry_type'] = 'RETEST'
+                    else:
+                        metrics['entry_type'] = 'MARKET'
+                    metrics['strategy_version'] = 'v1'
+                    _ex_id = getattr(self.fetcher, 'exchange_id', None)
+                    if _ex_id:
+                        metrics['exchange'] = str(_ex_id)
             except Exception as _metrics_err:
                 logger.debug(f"metrics build failed for {symbol}: {_metrics_err}")
 

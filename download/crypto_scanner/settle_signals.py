@@ -146,48 +146,135 @@ def evaluate_signal(candles_1h, candles_15m, direction: str, entry: float,
 
     Returns:
         {'result': 'WIN'|'LOSS'|'AMBIGUOUS'|None,
-         'return_pct': float|None, 'hit': bool}
+         'return_pct': float|None, 'hit': bool,
+         'mfe_pct': float|None,   # max favorable excursion, % from entry
+         'mae_pct': float|None,   # max adverse excursion, % from entry
+         'entered_at_ms': int|None,  # first candle ts where entry was touched
+         'tp1_at_ms': int|None,      # candle ts where TP1 was hit
+         'stop_hit_ms': int|None}    # candle ts where SL was hit
     """
     try:
         entry = float(entry)
         stop = float(stop)
         tp1 = float(tp1)
     except (TypeError, ValueError):
-        return {"result": None, "return_pct": None, "hit": False}
+        return {"result": None, "return_pct": None, "hit": False,
+                "mfe_pct": None, "mae_pct": None,
+                "entered_at_ms": None, "tp1_at_ms": None, "stop_hit_ms": None}
     if entry <= 0 or stop <= 0 or tp1 <= 0:
-        return {"result": None, "return_pct": None, "hit": False}
+        return {"result": None, "return_pct": None, "hit": False,
+                "mfe_pct": None, "mae_pct": None,
+                "entered_at_ms": None, "tp1_at_ms": None, "stop_hit_ms": None}
     direction = (direction or "").upper()
     if direction not in ("LONG", "SHORT"):
-        return {"result": None, "return_pct": None, "hit": False}
+        return {"result": None, "return_pct": None, "hit": False,
+                "mfe_pct": None, "mae_pct": None,
+                "entered_at_ms": None, "tp1_at_ms": None, "stop_hit_ms": None}
     if created_at_ms is None:
-        return {"result": None, "return_pct": None, "hit": False}
+        return {"result": None, "return_pct": None, "hit": False,
+                "mfe_pct": None, "mae_pct": None,
+                "entered_at_ms": None, "tp1_at_ms": None, "stop_hit_ms": None}
+
+    is_long = direction == "LONG"
+    mfe = None   # best price move in the signal's favor, %
+    mae = None   # worst adverse move, %
+    entered_at_ms = None
+    tp1_at_ms = None
+    stop_hit_ms = None
 
     for c in _candles_after(candles_1h, created_at_ms):
         try:
+            ts = int(c[0])
             high = float(c[2])
             low = float(c[3])
         except Exception:
             continue
+
+        # Entry touch: LONG needs price to come DOWN to entry, SHORT up to it.
+        if entered_at_ms is None:
+            if (is_long and low <= entry <= high) or (not is_long and high >= entry >= low):
+                entered_at_ms = ts
+
+        # Excursions vs entry (direction-adjusted, clamped >= 0: MFE/MAE are
+        # magnitudes — a candle that never moves against/for the signal
+        # contributes zero, never a negative value)
+        fav = ((high - entry) if is_long else (entry - low)) / entry * 100.0
+        adv = ((entry - low) if is_long else (high - entry)) / entry * 100.0
+        fav = max(fav, 0.0)
+        adv = max(adv, 0.0)
+        mfe = max(mfe, fav) if mfe is not None else fav
+        mae = max(mae, adv) if mae is not None else adv
+
         hit_tp, hit_sl = _side_hit(direction, high, low, stop, tp1)
+        if hit_tp and tp1_at_ms is None:
+            tp1_at_ms = ts
+        if hit_sl and stop_hit_ms is None:
+            stop_hit_ms = ts
         if hit_tp and hit_sl:
             # Both levels inside one 1h candle -> refine with 15m if available
-            verdict = _refine_with_15m(candles_15m, direction, int(c[0]), stop, tp1)
+            verdict = _refine_with_15m(candles_15m, direction, ts, stop, tp1)
             if verdict == "WIN":
                 return {"result": "WIN",
-                        "return_pct": _pct(direction, tp1, entry, True), "hit": True}
+                        "return_pct": _pct(direction, tp1, entry, True), "hit": True,
+                        "mfe_pct": round(mfe, 4), "mae_pct": round(mae, 4),
+                        "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+                        "stop_hit_ms": stop_hit_ms}
             if verdict == "LOSS":
                 return {"result": "LOSS",
-                        "return_pct": _pct(direction, stop, entry, False), "hit": True}
-            return {"result": "AMBIGUOUS", "return_pct": None, "hit": True}
+                        "return_pct": _pct(direction, stop, entry, False), "hit": True,
+                        "mfe_pct": round(mfe, 4), "mae_pct": round(mae, 4),
+                        "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+                        "stop_hit_ms": stop_hit_ms}
+            return {"result": "AMBIGUOUS", "return_pct": None, "hit": True,
+                    "mfe_pct": round(mfe, 4), "mae_pct": round(mae, 4),
+                    "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+                    "stop_hit_ms": stop_hit_ms}
         if hit_tp:
             return {"result": "WIN",
-                    "return_pct": _pct(direction, tp1, entry, True), "hit": True}
+                    "return_pct": _pct(direction, tp1, entry, True), "hit": True,
+                    "mfe_pct": round(mfe, 4), "mae_pct": round(mae, 4),
+                    "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+                    "stop_hit_ms": stop_hit_ms}
         if hit_sl:
             return {"result": "LOSS",
-                    "return_pct": _pct(direction, stop, entry, False), "hit": True}
+                    "return_pct": _pct(direction, stop, entry, False), "hit": True,
+                    "mfe_pct": round(mfe, 4), "mae_pct": round(mae, 4),
+                    "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+                    "stop_hit_ms": stop_hit_ms}
 
     # Neither TP1 nor SL was touched within available candle data
-    return {"result": None, "return_pct": None, "hit": False}
+    return {"result": None, "return_pct": None, "hit": False,
+            "mfe_pct": round(mfe, 4) if mfe is not None else None,
+            "mae_pct": round(mae, 4) if mae is not None else None,
+            "entered_at_ms": entered_at_ms, "tp1_at_ms": tp1_at_ms,
+            "stop_hit_ms": stop_hit_ms}
+
+
+def _ms_to_iso(ms: Optional[int]) -> Optional[str]:
+    """Epoch ms -> UTC ISO string, or None."""
+    if ms is None:
+        return None
+    try:
+        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat()
+    except Exception:
+        return None
+
+
+def _lifecycle_fields(evaluation: Dict) -> Dict:
+    """Map an evaluation dict to the 0008 lifecycle columns (additive-safe:
+    only keys with real values are included, NULL stays NULL)."""
+    fields: Dict = {}
+    if evaluation.get("entered_at_ms"):
+        fields["entered_at"] = _ms_to_iso(evaluation["entered_at_ms"])
+    if evaluation.get("tp1_at_ms"):
+        fields["tp1_at"] = _ms_to_iso(evaluation["tp1_at_ms"])
+    if evaluation.get("stop_hit_ms"):
+        fields["stop_hit_at"] = _ms_to_iso(evaluation["stop_hit_ms"])
+    if evaluation.get("mfe_pct") is not None:
+        fields["mfe_pct"] = evaluation["mfe_pct"]
+    if evaluation.get("mae_pct") is not None:
+        fields["mae_pct"] = evaluation["mae_pct"]
+    return {k: v for k, v in fields.items() if v is not None}
 
 
 def decide_settlement(evaluation: Dict, age_days: float) -> Dict:
@@ -412,7 +499,18 @@ def run_settlement(limit_per_run: int = 60) -> Dict:
                 }
                 if action["result"] in ("WIN", "LOSS") and action.get("return_pct") is not None:
                     fields["return_pct"] = action["return_pct"]
-                if db.update_signal(symbol, created_at_str, fields):
+                # 0008 lifecycle columns: entered_at / tp1_at / stop_hit_at /
+                # mfe_pct / mae_pct — computed from the same real candle walk.
+                fields.update(_lifecycle_fields(evaluation))
+                updated = db.update_signal(symbol, created_at_str, fields)
+                if not updated and any(k in fields for k in (
+                        "entered_at", "tp1_at", "stop_hit_at", "mfe_pct", "mae_pct")):
+                    # Migration 0008 columns missing? Fall back to the legacy
+                    # 4-field update instead of losing the settlement.
+                    legacy = {k: fields[k] for k in (
+                        "result", "status", "settled_at", "return_pct") if k in fields}
+                    updated = db.update_signal(symbol, created_at_str, legacy)
+                if updated:
                     if action["result"] == "WIN":
                         summary["settled_win"] += 1
                     elif action["result"] == "LOSS":
@@ -421,13 +519,21 @@ def run_settlement(limit_per_run: int = 60) -> Dict:
                         summary["ambiguous"] += 1
                     logger.info(
                         f"Settlement: {symbol} {direction} -> {action['result']} "
-                        f"({action.get('return_pct')}) age={age_days:.1f}d"
+                        f"({action.get('return_pct')}) age={age_days:.1f}d "
+                        f"mfe={evaluation.get('mfe_pct')} mae={evaluation.get('mae_pct')}"
                     )
                 else:
                     summary["errors"] += 1
             elif action["action"] == "expire":
-                # result/return_pct/settled_at stay untouched (NULL)
-                if db.update_signal(symbol, created_at_str, {"status": "EXPIRED"}):
+                # result/return_pct/settled_at stay untouched (NULL);
+                # MFE/MAE are still recorded — an expired signal that ran
+                # +12% before expiring is exactly what Phase 6 must learn from.
+                expire_fields = {"status": "EXPIRED"}
+                expire_fields.update(_lifecycle_fields(evaluation))
+                updated = db.update_signal(symbol, created_at_str, expire_fields)
+                if not updated and len(expire_fields) > 1:
+                    updated = db.update_signal(symbol, created_at_str, {"status": "EXPIRED"})
+                if updated:
                     summary["expired"] += 1
                     logger.info(f"Settlement: {symbol} {direction} -> EXPIRED age={age_days:.1f}d")
                 else:

@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, EmptyState } from "@/components/common/states";
-import { DirectionBadge, ChangeText } from "@/components/common/badges";
+import { DirectionBadge } from "@/components/common/badges";
 import { api, ApiError } from "@/lib/api";
 import type { Signal } from "@/types";
 import { timeAgo, baseSymbol } from "@/lib/format";
@@ -103,11 +103,9 @@ export function RecentSignals({ limit = 5 }: { limit?: number }) {
                   {timeAgo(s.created_at)}
                 </span>
                 {typeof s.confidence === "number" && (
-                  <ChangeText
-                    value={s.confidence}
-                    withSign={false}
-                    className="text-[11px]"
-                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    {(s.confidence * 100).toFixed(0)}% conf
+                  </span>
                 )}
               </div>
             </Link>
