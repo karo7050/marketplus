@@ -61,6 +61,20 @@ def _run_settlement_safely():
         return None
 
 
+def _run_agent_settlement_safely():
+    """تسویه agent_runs (P3): pending → settled با raw/alpha نسبت به BTC + memory_note.
+    هرگز نباید مانیتور را بشکند.fail-open کامل."""
+    try:
+        from agents_v2.settlement import run_agent_settlement
+        summary = run_agent_settlement()
+        if summary and summary.get("checked"):
+            logger.info(f"Agent settlement summary: {summary}")
+        return summary
+    except Exception as e:
+        logger.warning(f"Agent settlement failed (ignored): {e}")
+        return None
+
+
 def _backfill_news_fa_safely():
     """بک‌فیل ترجمه فارسی خبرهای بدون title_fa — هرگز نباید مانیتور را بشکند."""
     try:
@@ -85,6 +99,8 @@ def run_hourly_monitor():
         logger.info("watchlist خالی است")
         # تسویه سیگنال‌ها مستقل از watchlist است — حتی با لیست خالی اجرا شود
         _run_settlement_safely()
+        # تسویه اجراهای ایجنت‌ها هم مستقل است (P3)
+        _run_agent_settlement_safely()
         return True
 
     logger.info(f"تعداد کوین‌های فعال: {len(active_coins)}")
@@ -153,6 +169,9 @@ def run_hourly_monitor():
 
     # تسویه سیگنال‌های ACTIVE در Supabase (بدون خطر برای مانیتور)
     _run_settlement_safely()
+
+    # تسویه اجراهای ایجنت‌ها (P3 — pending → settled با alpha)
+    _run_agent_settlement_safely()
 
     # بک‌فیل ترجمه فارسی خبرهای قدیمی (محدود، هر ساعت چند ردیف)
     _backfill_news_fa_safely()

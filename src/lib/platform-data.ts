@@ -500,3 +500,58 @@ export async function removeWatchlist(
   const { error } = await delQuery;
   return error ? { ok: false, error: error.message } : { ok: true };
 }
+
+// ====== Agent Intelligence (P5) — reads agent_runs (migration 0012) ======
+
+export interface AgentIntelligenceRow {
+  id: number;
+  run_id: string | null;
+  symbol: string | null;
+  direction: string | null;
+  created_at: string | null;
+  config_signature: string | null;
+  market_regime: string | null;
+  final_decision: string | null; // EARLY | CONFIRMED_BREAKOUT | RETEST_ENTRY | WATCHLIST | ACCUMULATION | NO_TRADE | REVIEW
+  final_rating: string | null; // A..E | REVIEW
+  evidence_score: number | null;
+  confidence: number | null;
+  status: string | null; // PENDING | SETTLED | REVIEW
+  entry_price: number | null;
+  resolved_at: string | null;
+  holding_days: number | null;
+  outcome_raw_return_pct: number | null;
+  outcome_btc_return_pct: number | null;
+  outcome_alpha_pct: number | null;
+  memory_note: string | null;
+}
+
+export interface AgentIntelligence {
+  available: boolean; // false when the table/migration is absent — surfaced honestly
+  rows: AgentIntelligenceRow[];
+}
+
+export async function fetchAgentIntelligence(limit = 50): Promise<AgentIntelligence> {
+  const sb = getSupabase();
+  if (!sb) return { available: false, rows: [] };
+  try {
+    const { data, error } = await sb
+      .from("agent_runs")
+      .select(
+        "id,run_id,symbol,direction,created_at,config_signature,market_regime," +
+          "final_decision,final_rating,evidence_score,confidence,status,entry_price," +
+          "resolved_at,holding_days,outcome_raw_return_pct,outcome_btc_return_pct," +
+          "outcome_alpha_pct,memory_note",
+      )
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) {
+      // 42P01 / "Could not find the table" → migration 0012 not applied yet
+      console.warn("[platform-data] agent_runs read failed:", error.message);
+      return { available: false, rows: [] };
+    }
+    return { available: true, rows: (data ?? []) as unknown as AgentIntelligenceRow[] };
+  } catch (err) {
+    console.warn("[platform-data] agent_runs read threw:", err);
+    return { available: false, rows: [] };
+  }
+}

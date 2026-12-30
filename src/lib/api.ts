@@ -62,6 +62,33 @@ export interface AgentRun {
   url: string;
 }
 
+export interface AgentIntelligenceRow {
+  id: number;
+  run_id: string | null;
+  symbol: string | null;
+  direction: string | null;
+  created_at: string | null;
+  config_signature: string | null;
+  market_regime: string | null;
+  final_decision: string | null;
+  final_rating: string | null;
+  evidence_score: number | null;
+  confidence: number | null;
+  status: string | null;
+  entry_price: number | null;
+  resolved_at: string | null;
+  holding_days: number | null;
+  outcome_raw_return_pct: number | null;
+  outcome_btc_return_pct: number | null;
+  outcome_alpha_pct: number | null;
+  memory_note: string | null;
+}
+
+export interface AgentIntelligence {
+  available: boolean;
+  rows: AgentIntelligenceRow[];
+}
+
 export interface AgentStatus {
   agents: {
     key: string;
@@ -243,6 +270,9 @@ export const api = {
 
   // ---- Agents console ----
   agentsStatus: () => fetchJson<AgentStatus>("/agents/status"),
+
+  // ---- Agent Intelligence (P5 — deterministic six-agent pipeline) ----
+  agentIntelligence: () => fetchJson<AgentIntelligence>("/agents/runs"),
 
   performance: () => fetchJson<PerformanceStats>("/performance"),
 

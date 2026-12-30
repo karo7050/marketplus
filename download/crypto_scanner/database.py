@@ -237,9 +237,10 @@ class Database:
             conn.close()
 
         # Also write to Supabase if configured (metrics -> extended columns)
+        supabase_id = None
         if self.sb:
             try:
-                self.sb.insert_signal({
+                supabase_id = self.sb.insert_signal({
                     "symbol": symbol,
                     "direction": direction,
                     "entry_price": entry,
@@ -261,6 +262,7 @@ class Database:
                 }, metrics=metrics)
             except Exception as e:
                 logger.debug(f"Supabase save_signal failed: {e}")
+        return supabase_id
 
     def settle_signal(self, signal_id: int, result: str, return_pct: float):
         """تسویه سیگنال (WIN/LOSS)"""

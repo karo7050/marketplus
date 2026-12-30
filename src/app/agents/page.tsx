@@ -20,7 +20,7 @@ import {
   Play,
   Terminal,
 } from "lucide-react";
-import { api, ApiError, type AgentStatus } from "@/lib/api";
+import { api, ApiError, type AgentStatus, type AgentIntelligence, type AgentIntelligenceRow } from "@/lib/api";
 import { timeAgo, formatPrice, formatPercent, baseSymbol } from "@/lib/format";
 import { ErrorState } from "@/components/common/states";
 
@@ -37,6 +37,32 @@ function runTone(conclusion: string | null, status: string): string {
   return "text-muted-foreground";
 }
 
+function decisionTone(state: string | null): string {
+  switch (state) {
+    case "CONFIRMED_BREAKOUT":
+    case "RETEST_ENTRY":
+      return "bg-long/15 text-long";
+    case "EARLY":
+      return "bg-long/10 text-long";
+    case "NO_TRADE":
+      return "bg-short/15 text-short";
+    case "ACCUMULATION":
+      return "bg-amber-500/15 text-amber-500";
+    case "REVIEW":
+      return "bg-purple-500/15 text-purple-500";
+    case "WATCHLIST":
+      return "bg-muted text-muted-foreground";
+    default:
+      return "bg-muted text-muted-foreground";
+  }
+}
+
+function ratingTone(rating: string | null): string {
+  if (rating === "A" || rating === "B") return "text-long";
+  if (rating === "E" || rating === "REVIEW") return "text-muted-foreground";
+  return "text-foreground";
+}
+
 function RunIcon({ conclusion, status }: { conclusion: string | null; status: string }) {
   if (status === "in_progress" || status === "queued")
     return <CircleDashed className="size-3.5 animate-spin" aria-hidden="true" />;
@@ -49,6 +75,7 @@ function RunIcon({ conclusion, status }: { conclusion: string | null; status: st
 
 export default function AgentsPage() {
   const [data, setData] = useState<AgentStatus | null>(null);
+  const [intel, setIntel] = useState<AgentIntelligence | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -58,9 +85,13 @@ export default function AgentsPage() {
   const load = useCallback(async () => {
     const id = ++reqId.current;
     try {
-      const d = await api.agentsStatus();
+      const [d, ai] = await Promise.all([
+        api.agentsStatus(),
+        api.agentIntelligence().catch(() => null), // P5 feed — fail-open
+      ]);
       if (id !== reqId.current) return;
       setData(d);
+      setIntel(ai);
       setError(null);
     } catch (err) {
       if (id !== reqId.current) return;
@@ -389,9 +420,177 @@ export default function AgentsPage() {
                 </div>
               )}
             </section>
+
+            {/* Agent Intelligence (P5) — deterministic six-agent pipeline runs */}
+            <AgentIntelligenceSection intel={intel} />
           </>
         )
       )}
     </div>
+  );
+}
+
+function AgentIntelligenceSection({ intel }: { intel: AgentIntelligence | null }) {
+  const rows = intel?.rows ?? [];
+  const settled = rows.filter((r) => r.status === "SETTLED");
+  const withAlpha = settled.filter((r) => r.outcome_alpha_pct != null);
+  const avgAlpha =
+    withAlpha.length > 0
+      ? withAlpha.reduce((s, r) => s + (r.outcome_alpha_pct ?? 0), 0) / withAlpha.length
+      : null;
+
+  return (
+    <section className="mt-6">
+      <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <Bot className="size-3.5" aria-hidden="true" />
+        Agent Intelligence — deterministic six-agent pipeline (agent_runs)
+      </h2>
+      {!intel ? (
+        <div className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
+          Loading agent intelligence…
+        </div>
+      ) : !intel.available ? (
+        <div className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
+          agent_runs table not reachable yet — Supabase migration 0012 is applied by
+          the maintainer; rows appear here after the next full scan.
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
+          No agent runs yet — the next full scan writes its six-agent evidence and
+          Chief Analyst decision here (PENDING); the hourly monitor settles each run
+          with BTC-relative alpha after 3 days.
+        </div>
+      ) : (
+        <>
+          <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border border-border bg-card px-4 py-3">
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Runs shown</p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums">{rows.length}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-4 py-3">
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Settled</p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums">{settled.length}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-4 py-3">
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Avg alpha vs BTC</p>
+              <p
+                className={cn(
+                  "mt-1 font-mono text-lg font-semibold tabular-nums",
+                  avgAlpha == null ? "text-muted-foreground" : avgAlpha >= 0 ? "text-long" : "text-short",
+                )}
+              >
+                {avgAlpha == null ? "—" : `${avgAlpha >= 0 ? "+" : ""}${avgAlpha.toFixed(2)}%`}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-4 py-3">
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Actionable now</p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                {
+                  rows.filter(
+                    (r) =>
+                      r.final_decision &&
+                      ["EARLY", "CONFIRMED_BREAKOUT", "RETEST_ENTRY", "ACCUMULATION"].includes(r.final_decision) &&
+                      r.status === "PENDING",
+                  ).length
+                }
+              </p>
+            </div>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-border">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border bg-secondary/60 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                    <th className="px-3 py-2 font-medium">Time</th>
+                    <th className="px-3 py-2 font-medium">Symbol</th>
+                    <th className="px-3 py-2 font-medium">Dir</th>
+                    <th className="px-3 py-2 font-medium">Decision</th>
+                    <th className="px-3 py-2 font-medium">Rating</th>
+                    <th className="px-3 py-2 font-medium">Evidence</th>
+                    <th className="px-3 py-2 font-medium">Regime</th>
+                    <th className="px-3 py-2 font-medium">Status</th>
+                    <th className="px-3 py-2 font-medium">Alpha vs BTC</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <AgentIntelligenceRowView key={r.id} row={r} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Ratings reflect evidence quality, not predicted performance. Decisions are
+            deterministic (same inputs → same output) and fully traceable in agent_runs.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function AgentIntelligenceRowView({ row: r }: { row: AgentIntelligenceRow }) {
+  return (
+    <tr className="border-b border-border/60 last:border-0">
+      <td className="px-3 py-2 text-xs text-muted-foreground">{timeAgo(r.created_at) || "—"}</td>
+      <td className="px-3 py-2">
+        <Link href={`/coin/${baseSymbol(r.symbol ?? "")}`} className="text-sm font-semibold hover:text-primary">
+          {baseSymbol(r.symbol ?? "") || "—"}
+        </Link>
+      </td>
+      <td className="px-3 py-2">
+        <span
+          className={cn(
+            "rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase",
+            r.direction === "LONG"
+              ? "bg-long text-long"
+              : r.direction === "SHORT"
+                ? "bg-short text-short"
+                : "bg-muted text-muted-foreground",
+          )}
+        >
+          {r.direction ?? "—"}
+        </span>
+      </td>
+      <td className="px-3 py-2">
+        <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", decisionTone(r.final_decision))}>
+          {(r.final_decision ?? "—").replaceAll("_", " ")}
+        </span>
+      </td>
+      <td className={cn("px-3 py-2 font-mono text-sm font-semibold", ratingTone(r.final_rating))}>
+        {r.final_rating ?? "—"}
+      </td>
+      <td className="px-3 py-2 font-mono tabular-nums text-xs">
+        {r.evidence_score != null
+          ? `${r.evidence_score > 0 ? "+" : ""}${r.evidence_score.toFixed(1)}`
+          : "—"}
+      </td>
+      <td className="px-3 py-2 text-xs text-muted-foreground">{r.market_regime ?? "—"}</td>
+      <td className="px-3 py-2">
+        <span
+          className={cn(
+            "text-xs font-semibold",
+            r.status === "SETTLED"
+              ? "text-long"
+              : r.status === "PENDING"
+                ? "text-foreground"
+                : "text-muted-foreground",
+          )}
+        >
+          {r.status ?? "—"}
+        </span>
+      </td>
+      <td className="px-3 py-2 font-mono tabular-nums text-xs">
+        {r.outcome_alpha_pct != null ? (
+          <span className={r.outcome_alpha_pct >= 0 ? "text-long" : "text-short"}>
+            {r.outcome_alpha_pct >= 0 ? "+" : ""}
+            {r.outcome_alpha_pct.toFixed(2)}%
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </td>
+    </tr>
   );
 }

@@ -141,13 +141,15 @@ def _scanlog_start(run_id: str):
         logger.warning(f"scan_log start failed (ignored): {e}")
 
 
-def _scanlog_finish(run_id: str, total: int, longs: int, shorts: int, error: str = None):
+def _scanlog_finish(run_id: str, total: int, longs: int, shorts: int, error: str = None,
+                    notes: str = None):
     """ثبت پایان اسکن در جدول scan_log (Supabase) - هرگز اسکن را نمی‌شکند"""
     try:
         from supabase_client import get_supabase_db
         sb = get_supabase_db()
         if sb.enabled:
-            sb.finish_scan(run_id, {'total': total, 'longs': longs, 'shorts': shorts}, error=error)
+            sb.finish_scan(run_id, {'total': total, 'longs': longs, 'shorts': shorts},
+                           error=error, notes=notes)
             logger.info(f"scan_log finished: {run_id} (total={total}, longs={longs}, shorts={shorts})")
     except Exception as e:
         logger.warning(f"scan_log finish failed (ignored): {e}")
@@ -236,6 +238,24 @@ def _run_impl(run_id: str):
     # 3. اسکن
     logger.info("گام 2: اسکن بازار...")
     decisions = scanner.scan_market(coins)
+
+    # G2-SHADOW: خلاصه پایش واگرایی ساختار قدیم(smartmoneyconcepts)/علّی —
+    # فقط آمار برای scan_log.notes؛ هیچ اثری روی امتیاز یا تصمیم ندارد
+    _sh_total, _sh_diffs = 0, 0
+    for _d in decisions:
+        try:
+            _sd = (_d.data or {}).get('metrics', {}).get('smc_shadow')
+            if _sd:
+                _sh_total += 1
+                if _sd.get('diff'):
+                    _sh_diffs += 1
+        except Exception:
+            pass
+    _sh_note = None
+    if _sh_total:
+        _sh_note = (f"smc_shadow: {_sh_diffs}/{_sh_total} divergent "
+                    f"({_sh_diffs / _sh_total * 100:.0f}%) — causal_v0 vs live v1")
+        logger.info(_sh_note)
 
     # 4. مغز بررسی می‌کند (full mode فقط — در حالت ساعتی، تصمیم اسکنر
     # صادقانه بدون هزینه‌ی LLM اضافی در دیتابیس ثبت می‌شود)
@@ -378,6 +398,7 @@ def _run_impl(run_id: str):
     logger.info(f"Watchlist: {len(scanner.wl.get_active_coins())} کوین فعال")
 
     # 8. ثبت در memory
+    _signal_ids = {}
     for d in decisions:
         if d.decision in [Decision.LONG, Decision.SHORT] and d.entry_price > 0:
             # ددوپ: همان symbol+direction در پنجره کوتاه ثبت مجدد نشود
@@ -399,9 +420,10 @@ def _run_impl(run_id: str):
             )
 
             # ثبت در دیتابیس SQLite
+            _sid = None
             try:
                 db = Database()
-                db.save_signal(
+                _sid = db.save_signal(
                     symbol=d.symbol,
                     direction=d.decision.value,
                     entry=d.entry_price,
@@ -426,6 +448,35 @@ def _run_impl(run_id: str):
                     db.save_derivatives(d.symbol.replace('/USDT', ''), d.data['coinalyze'])
             except Exception as e:
                 logger.warning(f"خطا در دیتابیس: {e}")
+            _signal_ids[d.symbol] = _sid
+
+    # 8c. AGENTS_V2 (P3 — مصوب مالک 2026-12-30): پایپلاین شش ایجنت deterministic
+    # + Chief Analyst روی سیگنال‌های همین اسکن. فقط full mode؛ fail-open کامل؛
+    # هیچ اثری روی امتیاز/سیگنال ندارد — ثبت شواهد و تصمیم در agent_runs (0012).
+    if SCAN_MODE != "light" and os.environ.get("AGENTS_V2_ENABLED", "1").strip() not in ("0", "false", "no"):
+        logger.info("گام 8c: پایپلاین ایجنت‌ها (agents_v2)...")
+        try:
+            from agents_v2.pipeline import AgentPipeline
+            from supabase_client import get_supabase_db as _gsb
+            _ag_db = _gsb()
+            _ag_pipe = AgentPipeline(db=_ag_db)
+            _coin_map = {c.get("symbol"): c for c in coins if c.get("symbol")}
+            _ag_rows = 0
+            for d in decisions:
+                if d.decision not in [Decision.LONG, Decision.SHORT]:
+                    continue
+                _coin = _coin_map.get(d.symbol) or {
+                    "symbol": d.symbol.replace("/USDT", ""),
+                    "base": d.symbol.replace("/USDT", ""),
+                }
+                _row = _ag_pipe.run(d, coin=_coin, run_id=run_id)
+                if _row is not None:
+                    _row["signal_id"] = _signal_ids.get(d.symbol)
+                    _ag_pipe.insert_row(_row)
+                    _ag_rows += 1
+            logger.info(f"agents_v2: {_ag_rows} runs written to agent_runs (signature={_ag_pipe.signature})")
+        except Exception as _ag_err:
+            logger.warning(f"agents_v2 pipeline failed (ignored, fail-open): {_ag_err}")
 
     # 8b. ذخیره مشتقات BTC در دیتابیس (برای داشبورد MarketPlus — مستقل از سیگنال‌ها)
     # داشبورد آخرین ردیف BTC را برای Funding/OI/Long-Short می‌خواند؛ بدون این،
@@ -457,6 +508,7 @@ def _run_impl(run_id: str):
         scan_summary.get('total_scanned', 0),
         scan_summary.get('long_count', 0),
         scan_summary.get('short_count', 0),
+        notes=_sh_note,
     )
     return True
 
