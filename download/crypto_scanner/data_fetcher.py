@@ -239,8 +239,22 @@ class DataFetcher:
         """
         try:
             ob = self.exchange.fetch_order_book(symbol, limit=limit)
-            bids = pd.DataFrame(ob['bids'], columns=['price', 'amount'])
-            asks = pd.DataFrame(ob['asks'], columns=['price', 'amount'])
+            # نکته: برخی صرافی‌ها (OKX) برای هر سطح بیش از ۲ فیلد برمی‌گردانند
+            # (مثلاً [price, amount, numOrders]) — گرفتن فقط ۲ فیلد اول برای
+            # سازگاری با همه صرافی‌ها الزامی است. بدون این، ساخت DataFrame
+            # با ValueError می‌شکست و کل order book بی‌صدا None می‌شد
+            # (از زمان بلاک شدن Bybit این اتفاق برای هر کوینی می‌افتاد).
+            bids = pd.DataFrame(
+                [b[:2] for b in (ob.get('bids') or [])],
+                columns=['price', 'amount'],
+            )
+            asks = pd.DataFrame(
+                [a[:2] for a in (ob.get('asks') or [])],
+                columns=['price', 'amount'],
+            )
+            if bids.empty or asks.empty:
+                logger.debug(f"Order book خالی برای {symbol}")
+                return None
 
             # محاسبه دیوارهای خرید و فروش
             bid_walls = bids.nlargest(5, 'amount')

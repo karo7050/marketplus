@@ -19,11 +19,19 @@ logger = logging.getLogger(__name__)
 
 
 class OIFundingAnalyzer:
-    """تحلیل Open Interest و Funding Rate از Bybit"""
+    """تحلیل Open Interest و Funding Rate — Bybit اول، OKX fallback.
+
+    نکته تولید (2026-12-30): API بایت بیت روی رانرهای GitHub Actions
+    (IP آمریکا) با 403 بلاک می‌شود؛ در نبود Coinalyze دیگر هیچ funding
+    واقعی ثبت نمی‌شد. OKX پابلیک REST بدون کلید کار می‌کند و به‌عنوان
+    منبع دوم استفاده می‌شود (داده واقعی، نه عدد ساختگی)."""
 
     # Bybit V5 API endpoints (رایگان، نیاز به کلید ندارد)
     BYBIT_OI_URL = "https://api.bybit.com/v5/market/open-interest"
     BYBIT_FUNDING_URL = "https://api.bybit.com/v5/market/tickers"
+    # OKX public REST (رایگان، بدون کلید) — fallback وقتی Bybit بلاک است
+    OKX_FUNDING_URL = "https://www.okx.com/api/v5/public/funding-rate"
+    OKX_OI_URL = "https://www.okx.com/api/v5/public/open-interest"
 
     @staticmethod
     def fetch_oi_and_funding(symbol: str) -> Dict:
@@ -108,19 +116,84 @@ class OIFundingAnalyzer:
                             result['funding_analysis'] = f'Funding منفی قوی ({funding_rate*100:.4f}%) - احتمال فشار شورت زیاد، کف محتمل'
                             result['funding_score'] = 2  # برای لانگ
                         elif funding_rate < -0.0001:
-                            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح轻度 شورت'
+                            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم شورت'
                             result['funding_score'] = 1
                         elif funding_rate > 0.001:
                             result['funding_analysis'] = f'Funding مثبت قوی ({funding_rate*100:.4f}%) - احتمال فشار لانگ زیاد، سقف محتمل'
                             result['funding_score'] = -2  # برای شورت
                         elif funding_rate > 0.0003:
-                            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح轻度 لانگ'
+                            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم لانگ'
                             result['funding_score'] = -1
                         else:
                             result['funding_analysis'] = f'Funding نزدیک صفر ({funding_rate*100:.4f}%) - متعادل'
                             result['funding_score'] = 0
         except Exception as e:
             logger.debug(f"خطا در دریافت Funding برای {symbol}: {e}")
+
+        # ---- OKX fallback (Bybit بلاک/خطا) ----
+        if result['funding_rate'] is None:
+            try:
+                fx = requests.get(
+                    OIFundingAnalyzer.OKX_FUNDING_URL,
+                    params={'instId': f'{base}-USDT-SWAP'},
+                    timeout=10,
+                )
+                if fx.status_code == 200:
+                    fx_data = fx.json()
+                    rows = fx_data.get('data') or []
+                    if rows:
+                        funding_rate = float(rows[0].get('fundingRate', 0) or 0)
+                        result['funding_rate'] = funding_rate
+                        result['funding_source'] = 'okx'
+                        # همان مقیاس تحلیل Bybit (علامت معنا دارد)
+                        if funding_rate < -0.0005:
+                            result['funding_analysis'] = f'Funding منفی قوی ({funding_rate*100:.4f}%) - احتمال فشار شورت زیاد، کف محتمل'
+                            result['funding_score'] = 2
+                        elif funding_rate < -0.0001:
+                            result['funding_analysis'] = f'Funding منفی ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم شورت'
+                            result['funding_score'] = 1
+                        elif funding_rate > 0.001:
+                            result['funding_analysis'] = f'Funding مثبت قوی ({funding_rate*100:.4f}%) - احتمال فشار لانگ زیاد، سقف محتمل'
+                            result['funding_score'] = -2
+                        elif funding_rate > 0.0003:
+                            result['funding_analysis'] = f'Funding مثبت ملایم ({funding_rate*100:.4f}%) - ترجیح ملایم لانگ'
+                            result['funding_score'] = -1
+                        else:
+                            result['funding_analysis'] = f'Funding نزدیک صفر ({funding_rate*100:.4f}%) - متعادل'
+                            result['funding_score'] = 0
+            except Exception as e:
+                logger.debug(f"OKX funding fallback ناموفق برای {symbol}: {e}")
+
+        if result['oi_usd'] is None:
+            try:
+                ox = requests.get(
+                    OIFundingAnalyzer.OKX_OI_URL,
+                    params={'instId': f'{base}-USDT-SWAP', 'instType': 'SWAP'},
+                    timeout=10,
+                )
+                if ox.status_code == 200:
+                    ox_data = ox.json()
+                    rows = ox_data.get('data') or []
+                    if rows:
+                        oi_usd = float(rows[0].get('oiUsd', 0) or 0)
+                        if oi_usd > 0:
+                            result['oi_usd'] = oi_usd
+                            result['oi_token'] = float(rows[0].get('oiCcy', 0) or 0)
+                            result['oi_source'] = 'okx'
+                            if oi_usd > 500_000_000:
+                                result['oi_analysis'] = 'OI بسیار بالا (نقدینگی قوی فیوچرز)'
+                                result['oi_score'] = 2
+                            elif oi_usd > 100_000_000:
+                                result['oi_analysis'] = 'OI بالا (نقدینگی مناسب)'
+                                result['oi_score'] = 1
+                            elif oi_usd > 10_000_000:
+                                result['oi_analysis'] = 'OI متوسط'
+                                result['oi_score'] = 0
+                            else:
+                                result['oi_analysis'] = 'OI پایین (ریسک نقدینگی)'
+                                result['oi_score'] = -1
+            except Exception as e:
+                logger.debug(f"OKX OI fallback ناموفق برای {symbol}: {e}")
 
         return result
 

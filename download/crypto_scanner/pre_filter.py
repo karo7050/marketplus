@@ -103,16 +103,20 @@ class PreFilter:
 
                 # 6. فیلتر Order Book depth (نقدینگی) - سبک
                 # فقط برای کوین‌هایی که عبور کرده‌اند، چک نقدینگی
+                # توجه: fetch_order_book دیکشنری با DataFrame برمی‌گرداند
+                # (ستون‌های price/amount) — کد قبلی انتظار list خام داشت و
+                # همیشه exception می‌خورد و بی‌صدا رد می‌شد؛ یعنی این فیلتر
+                # هرگز واقعا اجرا نمی‌شد.
                 ob_liquidity = 500_000  # پیش‌فرض قبول
                 try:
                     order_book = fetcher.fetch_order_book(symbol, limit=10)
                     if order_book:
-                        bids = order_book.get('bids', [])
-                        asks = order_book.get('asks', [])
-                        if bids and asks:
-                            bid_vol = sum(float(b[1]) for b in bids[:5])
-                            ask_vol = sum(float(a[1]) for a in asks[:5])
-                            mid_price = (float(bids[0][0]) + float(asks[0][0])) / 2
+                        bids = order_book.get('bids')
+                        asks = order_book.get('asks')
+                        if bids is not None and asks is not None and len(bids) and len(asks):
+                            bid_vol = float(bids['amount'].head(5).sum())
+                            ask_vol = float(asks['amount'].head(5).sum())
+                            mid_price = (float(bids['price'].iloc[0]) + float(asks['price'].iloc[0])) / 2
                             ob_liquidity = (bid_vol + ask_vol) * mid_price
                 except Exception:
                     pass  # اگر Order Book در دسترس نبود، قبول کن

@@ -1,4 +1,13 @@
 -- ============================================================
+-- SUPERSEDED (2026-12-30): consolidated bundle of migrations 0001-0009
+-- as of rev.2. The CANONICAL migration set is now the numbered files
+-- supabase/migrations/0001 ... 0011 (0010 performance indexes and
+-- 0011 signal metrics + strategy_versions are NOT in this bundle).
+-- For a fresh environment apply the numbered files IN ORDER instead.
+-- Kept for historical reference only. Do NOT run on production.
+-- ============================================================
+
+-- ============================================================
 -- MarketPlus V2 — PHASE 2 CONSOLIDATED APPLY (rev.2, 2026-12-28)
 -- FIX: profiles table now created BEFORE is_admin() (42P01 fixed)
 -- HOW TO APPLY: Supabase Dashboard > SQL Editor > New query > paste
