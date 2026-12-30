@@ -220,23 +220,23 @@
       "symbol": "NIGHT/USDT",
       "direction": "LONG",
       "entry_zone": [
-        0.044411,
-        0.044589
+        0.042241348000000005,
+        0.042410652
       ],
-      "entry_price": 0.0445,
-      "stop_loss": 0.040993,
+      "entry_price": 0.042326,
+      "stop_loss": 0.039405,
       "targets": [
-        0.046491,
-        0.055022,
-        0.062037
+        0.048166,
+        0.051087,
+        0.056928
       ],
       "signal_strength": "خنثی",
       "status": "WATCHING",
-      "added_at": "2026-12-30 13:43:10",
-      "last_update": "2026-12-30 19:15:09",
-      "current_price": 0.04237,
+      "added_at": "2026-12-30 20:43:20",
+      "last_update": "2026-12-30 20:43:20",
+      "current_price": 0.042326,
       "invalidation_conditions": [
-        "قیمت زیر 0.040993",
+        "قیمت زیر 0.039405",
         "تغییر روند 4H"
       ]
     },
@@ -268,23 +268,23 @@
       "symbol": "CC/USDT",
       "direction": "LONG",
       "entry_zone": [
-        0.098057492,
-        0.09845050799999999
+        0.09334793,
+        0.09372206999999999
       ],
-      "entry_price": 0.098254,
-      "stop_loss": 0.092399,
+      "entry_price": 0.093535,
+      "stop_loss": 0.092314,
       "targets": [
-        0.109963,
-        0.115818,
-        0.127527
+        0.095977,
+        0.097198,
+        0.09747
       ],
       "signal_strength": "ضعیف",
       "status": "WATCHING",
-      "added_at": "2026-12-30 13:43:10",
-      "last_update": "2026-12-30 19:15:10",
-      "current_price": 0.0948,
+      "added_at": "2026-12-30 20:43:20",
+      "last_update": "2026-12-30 20:43:20",
+      "current_price": 0.093535,
       "invalidation_conditions": [
-        "قیمت زیر 0.092399",
+        "قیمت زیر 0.092314",
         "تغییر روند 4H"
       ]
     },
@@ -460,23 +460,23 @@
       "symbol": "SUI/USDT",
       "direction": "SHORT",
       "entry_zone": [
-        0.562639466,
-        0.564894534
+        0.541880068,
+        0.5440519319999999
       ],
-      "entry_price": 0.563767,
-      "stop_loss": 0.568325,
+      "entry_price": 0.542966,
+      "stop_loss": 0.555329,
       "targets": [
-        0.554651,
-        0.550093,
-        0.547222
+        0.518241,
+        0.515464,
+        0.481152
       ],
       "signal_strength": "ضعیف",
-      "status": "COMPLETED",
-      "added_at": "2026-12-30 12:50:11",
-      "last_update": "2026-12-30 19:15:17",
-      "current_price": 0.5534,
+      "status": "WATCHING",
+      "added_at": "2026-12-30 20:43:20",
+      "last_update": "2026-12-30 20:43:20",
+      "current_price": 0.542966,
       "invalidation_conditions": [
-        "قیمت زیر 0.568325",
+        "قیمت زیر 0.555329",
         "تغییر روند 4H"
       ]
     },
@@ -628,23 +628,23 @@
       "symbol": "GRAM/USDT",
       "direction": "SHORT",
       "entry_zone": [
-        0.6841659259999999,
-        0.686908074
+        0.678892494,
+        0.681613506
       ],
-      "entry_price": 0.685537,
-      "stop_loss": 0.706324,
+      "entry_price": 0.680253,
+      "stop_loss": 0.690453,
       "targets": [
-        0.643964,
-        0.623178,
-        0.581605
+        0.659854,
+        0.649654,
+        0.629255
       ],
       "signal_strength": "خنثی",
-      "status": "APPROACHING_ENTRY",
-      "added_at": "2026-12-30 13:43:10",
-      "last_update": "2026-12-30 19:15:25",
-      "current_price": 0.6899,
+      "status": "WATCHING",
+      "added_at": "2026-12-30 20:43:20",
+      "last_update": "2026-12-30 20:43:20",
+      "current_price": 0.680253,
       "invalidation_conditions": [
-        "قیمت زیر 0.706324",
+        "قیمت زیر 0.690453",
         "تغییر روند 4H"
       ]
     },
